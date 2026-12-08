@@ -20,6 +20,9 @@ public class TimeseriesEvent {
     private LocalDateTime eventTime;
     private String confirmStatus;
     private String handleStatus;
+    private String ruleSetId;
+    private String ruleInstanceId;
+    private LocalDateTime recoveredAt;
     private String diagnosisResult;
     private String diagnosisBasis;
     private String disposalResult;

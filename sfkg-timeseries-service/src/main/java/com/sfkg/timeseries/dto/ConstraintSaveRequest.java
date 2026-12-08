@@ -20,6 +20,8 @@ public class ConstraintSaveRequest {
     private List<ConstraintTermDTO> terms;
     // 相同非空 id 的约束组成一个 OR 子句；空 id 独立成子句；子句间 AND
     private String orGroupId;
+    private String ruleSetId;
+    private String ruleInstanceId;
     private String effectiveStatus;
     private String confirmStatus;
 

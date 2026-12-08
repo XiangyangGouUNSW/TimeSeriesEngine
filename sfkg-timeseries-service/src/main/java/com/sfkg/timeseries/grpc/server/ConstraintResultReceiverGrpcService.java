@@ -23,6 +23,7 @@ import com.sfkg.timeseries.entity.TimeseriesConstraint;
 import com.sfkg.timeseries.entity.TimeseriesConstraintResult;
 import com.sfkg.timeseries.entity.TimeseriesEvent;
 import com.sfkg.timeseries.grpc.ConstraintResultMessage;
+import com.sfkg.timeseries.grpc.ConstraintTransition;
 import com.sfkg.timeseries.grpc.SyncResponse;
 import com.sfkg.timeseries.grpc.TimeseriesConstraintResultReceiverServiceGrpc;
 import com.sfkg.timeseries.mapper.TimeseriesConstraintResultMapper;
@@ -67,7 +68,9 @@ public class ConstraintResultReceiverGrpcService
             TimeseriesConstraintResult entity = toEntity(request, originalIds);
             resultMapper.insert(entity);
 
-            if (!originalIds.isEmpty()) {
+            if (request.hasTransition()) {
+                applyTransition(entity, request.getTransition());
+            } else if (!originalIds.isEmpty()) {
                 String cids = String.join("_", originalIds);
                 cacheManager.ensureTableLoaded(CachedTable.EVENT);
                 String ts = java.time.LocalDateTime.now()
@@ -113,12 +116,62 @@ public class ConstraintResultReceiverGrpcService
         }
     }
 
+    private void applyTransition(TimeseriesConstraintResult result, ConstraintTransition transition) {
+        String eventId = "EVT_CONSTRAINT_" + transition.getIncidentId();
+        cacheManager.ensureTableLoaded(CachedTable.EVENT);
+        memoryCache.computeEvent(result.getProjectId(), eventId, existing -> {
+            if (transition.getStatus() == ConstraintTransition.Status.RECOVERED) {
+                if (existing != null && existing.getRecoveredAt() == null) {
+                    TimeseriesEvent updated = new TimeseriesEvent();
+                    org.springframework.beans.BeanUtils.copyProperties(existing, updated);
+                    updated.setRecoveredAt(result.getCheckTime());
+                    updated.setUpdateTime(LocalDateTime.now());
+                    eventMapper.updateLocal(updated);
+                    return updated;
+                }
+                return existing;
+            }
+            if (existing != null) {
+                return existing;
+            }
+            TimeseriesEvent event = new TimeseriesEvent();
+            event.setProjectId(result.getProjectId());
+            event.setEventId(eventId);
+            event.setEventName("constraint violated: " + transition.getRuleSetId());
+            event.setEventType("ANOMALY");
+            event.setEventSource("CONSTRAINT_CHECK");
+            event.setEventLevel("MEDIUM");
+            event.setEventTime(result.getCheckTime());
+            event.setRelatedRules(result.getViolatedConstraintIds());
+            event.setRelatedSequences(result.getSequenceIds());
+            event.setRuleSetId(transition.getRuleSetId());
+            event.setRuleInstanceId(transition.getRuleInstanceId());
+            event.setConfirmStatus("PENDING");
+            event.setHandleStatus("UNHANDLED");
+            LocalDateTime now = LocalDateTime.now();
+            event.setCreateTime(now);
+            event.setUpdateTime(now);
+            eventMapper.insert(event);
+            return event;
+        });
+    }
+
     private TimeseriesConstraintResult toEntity(ConstraintResultMessage msg, List<String> originalIds) {
         TimeseriesConstraintResult entity = new TimeseriesConstraintResult();
         entity.setProjectId(emptyToNull(msg.getProjectId()));
         String key = emptyToNull(msg.getProjectId()) + "|" + msg.getCheckTimeMs() + "|"
                 + canonicalIds(originalIds) + "|" + canonicalIds(msg.getSequenceIdsList());
         entity.setResultId("CR_" + UUID.nameUUIDFromBytes(key.getBytes(StandardCharsets.UTF_8)));
+        if (msg.hasTransition()) {
+            ConstraintTransition transition = msg.getTransition();
+            entity.setTransitionId(transition.getTransitionId());
+            entity.setIncidentId(transition.getIncidentId());
+            entity.setRuleSetId(transition.getRuleSetId());
+            entity.setRuleInstanceId(transition.getRuleInstanceId());
+            entity.setTransitionStatus(transition.getStatus().name());
+            entity.setResultId("CR_" + UUID.nameUUIDFromBytes(
+                    (msg.getProjectId() + "|" + transition.getTransitionId()).getBytes(StandardCharsets.UTF_8)));
+        }
         entity.setCheckTime(msg.getCheckTimeMs() > 0
                 ? LocalDateTime.ofInstant(Instant.ofEpochMilli(msg.getCheckTimeMs()), com.sfkg.timeseries.common.ServiceTime.ZONE_ID)
                 : LocalDateTime.now());
@@ -170,6 +223,16 @@ public class ConstraintResultReceiverGrpcService
         ProjectIdValidator.require(request.getProjectId());
         if (request.getCheckTimeMs() <= 0) {
             throw new IllegalArgumentException("constraint result checkTimeMs must be positive");
+        }
+        if (request.hasTransition()) {
+            ConstraintTransition transition = request.getTransition();
+            boolean violated = transition.getStatus() == ConstraintTransition.Status.VIOLATED;
+            boolean recovered = transition.getStatus() == ConstraintTransition.Status.RECOVERED;
+            if (transition.getIncidentId().isBlank() || transition.getTransitionId().isBlank()
+                    || (!violated && !recovered)
+                    || violated != (request.getViolatedConstraintIdsCount() > 0)) {
+                throw new IllegalArgumentException("invalid constraint transition");
+            }
         }
     }
 }

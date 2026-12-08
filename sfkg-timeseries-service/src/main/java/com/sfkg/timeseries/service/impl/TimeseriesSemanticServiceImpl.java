@@ -265,9 +265,11 @@ public class TimeseriesSemanticServiceImpl implements TimeseriesSemanticService 
         if (request == null || request.getConstraints() == null || request.getConstraints().isEmpty()) {
             throw new BusinessException("constraint batch must not be empty");
         }
-        if (request.getOrGroupId() == null || request.getOrGroupId().isBlank()) {
+        boolean namedRuleSet = request.getRuleSetId() != null && !request.getRuleSetId().isBlank();
+        if (!namedRuleSet && (request.getOrGroupId() == null || request.getOrGroupId().isBlank())) {
             throw new BusinessException("orGroupId must not be empty for constraint batch");
         }
+        validateRuleSetIdentity(request.getRuleSetId(), request.getRuleInstanceId());
         String projectId = ProjectIdValidator.require(request.getProjectId());
         validateOrGroupId(request.getOrGroupId());
         cacheManager.ensureTableLoaded(CachedTable.CONSTRAINT);
@@ -282,7 +284,12 @@ public class TimeseriesSemanticServiceImpl implements TimeseriesSemanticService 
                 throw new BusinessException("constraint batch contains null member");
             }
             member.setProjectId(projectId);
-            member.setOrGroupId(request.getOrGroupId());
+            member.setRuleSetId(request.getRuleSetId());
+            member.setRuleInstanceId(request.getRuleInstanceId());
+            if (!namedRuleSet) {
+                member.setOrGroupId(request.getOrGroupId());
+            }
+            validateOrGroupId(member.getOrGroupId());
             validateConstraintExpression(member.getConstraintExpression());
             validateVariableMapping(projectId, member.getVariableMapping());
             if (member.getTerms() == null || member.getTerms().isEmpty()) {
@@ -325,7 +332,6 @@ public class TimeseriesSemanticServiceImpl implements TimeseriesSemanticService 
             }
             entity.setConstraintId(constraintId);
             entity.setProjectId(projectId);
-            entity.setOrGroupId(request.getOrGroupId());
             LocalDateTime now = LocalDateTime.now();
             entity.setCreateTime(now);
             entity.setUpdateTime(now);
@@ -349,6 +355,7 @@ public class TimeseriesSemanticServiceImpl implements TimeseriesSemanticService 
             throw new BusinessException("constraint request must not be null");
         }
         request.setProjectId(ProjectIdValidator.require(request.getProjectId()));
+        validateRuleSetIdentity(request.getRuleSetId(), request.getRuleInstanceId());
         validateConstraintFields(request);
         validateConstraintExpression(request.getConstraintExpression());
         validateVariableMapping(request.getProjectId(), request.getVariableMapping());
@@ -712,6 +719,13 @@ public class TimeseriesSemanticServiceImpl implements TimeseriesSemanticService 
     }
 
     /** OR 组 id 只允许字母数字和 _ - . 字符，避免污染 Core 端 clause key。 */
+    private void validateRuleSetIdentity(String ruleSetId, String ruleInstanceId) {
+        if (ruleInstanceId != null && !ruleInstanceId.isBlank()
+                && (ruleSetId == null || ruleSetId.isBlank())) {
+            throw new BusinessException("ruleInstanceId requires ruleSetId");
+        }
+    }
+
     private void validateOrGroupId(String orGroupId) {
         if (orGroupId == null || orGroupId.isBlank()) {
             return;
@@ -952,6 +966,8 @@ public class TimeseriesSemanticServiceImpl implements TimeseriesSemanticService 
         snapshot.setEffectiveStatus(source.getEffectiveStatus());
         snapshot.setConfirmStatus(source.getConfirmStatus());
         snapshot.setOrGroupId(source.getOrGroupId());
+        snapshot.setRuleSetId(source.getRuleSetId());
+        snapshot.setRuleInstanceId(source.getRuleInstanceId());
         snapshot.setVariableMapping(source.getVariableMapping() != null
                 ? new java.util.LinkedHashMap<>(source.getVariableMapping()) : null);
         snapshot.setTerms(source.getTerms() != null

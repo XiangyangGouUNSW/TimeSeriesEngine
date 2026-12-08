@@ -1,5 +1,7 @@
 package com.sfkg.timeseries.client;
 
+import com.sfkg.timeseries.common.BusinessException;
+
 import java.time.LocalDateTime;
 import java.util.ArrayList;
 import java.util.Collection;
@@ -225,11 +227,18 @@ public class TimeseriesCoreGrpcClient {
     private List<RuntimeConstraintConfig> buildRuntimeConstraintConfigs(
             TimeseriesConstraint constraint, boolean enabled) {
         List<ExpandedConstraintRule> expandedRules = constraintExpansionResolver.expandConstraint(constraint);
+        String ruleSetId = nullToEmpty(constraint.getRuleSetId()).trim();
+        if (!ruleSetId.isEmpty() && expandedRules.size() != 1) {
+            throw new BusinessException(
+                    "Each named combination member must resolve to exactly one sequence mapping");
+        }
         List<RuntimeConstraintConfig> items = new ArrayList<>();
         for (ExpandedConstraintRule expandedRule : expandedRules) {
             ConstraintRule.Builder rb = ConstraintRule.newBuilder()
                     .setConstraintId(expandedRule.constraintId())
                     .setProjectId(nullToEmpty(constraint.getProjectId()))
+                    .setRuleSetId(ruleSetId)
+                    .setRuleInstanceId(nullToEmpty(constraint.getRuleInstanceId()).trim())
                     .putAllVariableMapping(expandedRule.variableMapping());
             // Core 校验要求上下界均有限且有序（lower <= upper），不支持单边规则。
             // 单边约束缺失的一侧用有限极值补齐，仅作用于 gRPC 消息，不回写实体。
@@ -239,10 +248,12 @@ public class TimeseriesCoreGrpcClient {
             rb.setUpperBound(constraint.getUpperBound() != null
                     ? constraint.getUpperBound()
                     : Double.MAX_VALUE);
-            // 展开后的组 ID 已带序列后缀：同设备规则共享同组（组内 OR），
-            // 不同设备规则组 ID 不同（组间独立），类别级展开不会跨设备 OR。
-            if (expandedRule.orGroupId() != null && !expandedRule.orGroupId().isBlank()) {
-                rb.setOrGroupId(expandedRule.orGroupId());
+            // 旧规则用序列后缀隔离 OR 组。具名组合由实例 ID 隔离，
+            // 同一实例的 OR 成员可以引用不同序列。
+            String orGroupId = rb.getRuleSetId().isBlank()
+                    ? expandedRule.orGroupId() : constraint.getOrGroupId();
+            if (orGroupId != null && !orGroupId.isBlank()) {
+                rb.setOrGroupId(orGroupId);
             }
             if (constraint.getTerms() != null) {
                 for (TimeseriesConstraint.ConstraintTermItem term : constraint.getTerms()) {

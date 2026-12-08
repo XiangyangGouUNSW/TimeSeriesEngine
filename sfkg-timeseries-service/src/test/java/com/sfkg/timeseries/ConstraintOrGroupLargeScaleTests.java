@@ -224,6 +224,34 @@ class ConstraintOrGroupLargeScaleTests {
         }
     }
 
+    @Test
+    void namedCombinationSendsOrMembersAndStandaloneMemberTogether() {
+        buildWorld(P1, 1, List.of("OT"));
+        ConstraintBatchSaveRequest batch = new ConstraintBatchSaveRequest();
+        batch.setProjectId(P1);
+        batch.setRuleSetId("temperature-check");
+        batch.setRuleInstanceId("device-a");
+        ConstraintSaveRequest a = memberRequest("a", "x < 5", null, 5.0, "SAMPLE");
+        ConstraintSaveRequest b = memberRequest("b", "x > 9", 9.0, null, "SAMPLE");
+        ConstraintSaveRequest c = memberRequest("c", "x < 20", null, 20.0, "SAMPLE");
+        a.setOrGroupId("alternatives");
+        b.setOrGroupId("alternatives");
+        batch.setConstraints(List.of(a, b, c));
+
+        service.createConstraintBatch(batch);
+
+        assertEquals(1, coreFake.constraintRequests.size());
+        var rules = coreFake.constraintRequests.get(0).getItemsList().stream()
+                .map(RuntimeConstraintConfig::getRule).toList();
+        assertEquals(3, rules.size());
+        for (ConstraintRule rule : rules) {
+            assertEquals("temperature-check", rule.getRuleSetId());
+            assertEquals("device-a", rule.getRuleInstanceId());
+        }
+        assertEquals(List.of("alternatives", "alternatives", ""),
+                rules.stream().map(ConstraintRule::getOrGroupId).toList());
+    }
+
     // ── 3. 聚合方式透传 ──
 
     @Test

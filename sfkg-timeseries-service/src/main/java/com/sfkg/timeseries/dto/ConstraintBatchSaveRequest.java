@@ -5,8 +5,7 @@ import java.util.List;
 import lombok.Data;
 
 /**
- * OR 组批量创建请求：一次提交多条约束，共享同一个 orGroupId，
- * 后端整体校验、整体落库后一次性同步到 Core，保证 OR 组原子送达。
+ * 批量创建一个旧式 OR 组，或为一个具名组合提交多条子约束。
  */
 @Data
 @JsonIgnoreProperties(ignoreUnknown = true)
@@ -14,8 +13,11 @@ public class ConstraintBatchSaveRequest {
 
     private String projectId;
 
-    /** OR 组 ID（必填）：组内任一满足即组满足，组间 AND。 */
+    /** 旧接口的公共 OR 组 ID。指定 ruleSetId 时由各成员填写 OR 组。 */
     private String orGroupId;
+
+    private String ruleSetId;
+    private String ruleInstanceId;
 
     /** 组成员约束列表（至少 1 条）。 */
     private List<ConstraintSaveRequest> constraints;

@@ -310,6 +310,8 @@ public class DataIngestPersistenceService {
                 copyStableProperty(rawFields, entityProperties, "effectiveStatus", "effective_status");
                 copyStableProperty(rawFields, entityProperties, "confirmStatus", "confirm_status");
                 copyStableProperty(rawFields, entityProperties, "orGroupId", "or_group_id");
+                copyStableProperty(rawFields, entityProperties, "ruleSetId", "rule_set_id");
+                copyStableProperty(rawFields, entityProperties, "ruleInstanceId", "rule_instance_id");
             }
             case "timeseries_relation" -> {
                 copyStableProperty(rawFields, entityProperties, "relationId", "relation_id");

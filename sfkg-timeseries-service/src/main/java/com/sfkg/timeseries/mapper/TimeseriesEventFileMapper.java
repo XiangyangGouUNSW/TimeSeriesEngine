@@ -28,10 +28,15 @@ public class TimeseriesEventFileMapper implements TimeseriesEventMapper {
 
     @Override
     public void insert(TimeseriesEvent entity) {
-        store.upsert(item -> sameBusinessKey(entity, item), entity);
+        updateLocal(entity);
         if (entity != null) {
             dataIngestPersistenceService.submitRecord("timeseries_event", entity.getEventId(), entity);
         }
+    }
+
+    @Override
+    public void updateLocal(TimeseriesEvent entity) {
+        store.upsert(item -> sameBusinessKey(entity, item), entity);
     }
 
     @Override

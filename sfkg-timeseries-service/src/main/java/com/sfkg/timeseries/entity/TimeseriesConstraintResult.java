@@ -13,4 +13,9 @@ public class TimeseriesConstraintResult {
     private List<String> violatedConstraintIds;
     private List<String> sequenceIds;
     private LocalDateTime receivedTime;
+    private String ruleSetId;
+    private String ruleInstanceId;
+    private String transitionId;
+    private String incidentId;
+    private String transitionStatus;
 }

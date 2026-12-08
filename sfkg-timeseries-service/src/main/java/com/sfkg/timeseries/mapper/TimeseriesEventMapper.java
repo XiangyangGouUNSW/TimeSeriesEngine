@@ -11,6 +11,8 @@ public interface TimeseriesEventMapper {
 
     void updateById(TimeseriesEvent entity);
 
+    void updateLocal(TimeseriesEvent entity);
+
     TimeseriesEvent selectById(String eventId);
 
     List<TimeseriesEvent> selectByCondition(Object condition);

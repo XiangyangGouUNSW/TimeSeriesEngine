@@ -19,6 +19,8 @@ public class ConstraintVO {
     private Double upperBound;
     private List<TimeseriesConstraint.ConstraintTermItem> terms;
     private String orGroupId;
+    private String ruleSetId;
+    private String ruleInstanceId;
     private String effectiveStatus;
     private String confirmStatus;
     private LocalDateTime createTime;
