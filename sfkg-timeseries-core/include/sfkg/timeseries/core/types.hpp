@@ -166,6 +166,8 @@ struct ConstraintRule {
     std::vector<ConstraintTerm> terms;
     ProjectId project_id;
     std::string or_group_id;
+    std::string rule_set_id;
+    std::string rule_instance_id;
 };
 
 struct ConstraintTermValue {

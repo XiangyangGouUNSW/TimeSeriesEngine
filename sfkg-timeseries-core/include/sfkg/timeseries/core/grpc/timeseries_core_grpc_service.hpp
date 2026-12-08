@@ -118,7 +118,12 @@ private:
         std::map<Timestamp, ConstraintViolation> violations;
         std::uint64_t update_generation{0};
         bool initialized{false};
+        bool uncertain{true};
     };
+
+    std::unordered_map<ProjectId, std::unordered_map<std::string, std::string>>
+        active_constraint_incidents_;
+    std::uint64_t next_constraint_incident_{0};
 
     IngestPipelineResult processHotIngest(
         const ProjectId& project_id,

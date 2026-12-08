@@ -105,6 +105,8 @@ bool fromProto(
     target->constraint_id = source.constraint_id();
     target->project_id = source.project_id();
     target->or_group_id = source.or_group_id();
+    target->rule_set_id = source.rule_set_id();
+    target->rule_instance_id = source.rule_instance_id();
     target->lower_bound = source.has_lower_bound()
         ? std::optional<double>{source.lower_bound()}
         : std::nullopt;

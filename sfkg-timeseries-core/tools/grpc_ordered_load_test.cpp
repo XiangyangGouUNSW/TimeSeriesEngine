@@ -35,6 +35,7 @@ struct Options {
     std::size_t workers{1};
     std::size_t derived_count{4};
     std::size_t constraint_count{4};
+    std::size_t rule_set_count{0};
     std::int64_t window_size_ms{3'600'000};
     std::int64_t sample_interval_ms{1'000};
     std::int64_t base_time_ms{0};
@@ -208,6 +209,7 @@ void printUsage(const char* program) {
         << "  --workers N                ordered sequence lanes (default 1)\n"
         << "  --derived N                derived configs (default 4)\n"
         << "  --constraints N            constraint configs (default 4)\n"
+        << "  --rule-sets N              independent (A OR B) AND C combinations\n"
         << "  --window-ms N              Core hot-window size (default 3600000)\n"
         << "  --sample-ms N              logical sample interval (default 1000)\n"
         << "  --base-time-ms N           first timestamp (default: current time)\n"
@@ -243,13 +245,14 @@ bool parseOptions(int argc, char* argv[], Options* options) {
         if (argument == "--sequences" || argument == "--rows" ||
             argument == "--batch-rows" || argument == "--workers" ||
             argument == "--derived" || argument == "--constraints" ||
+            argument == "--rule-sets" ||
             argument == "--rpc-timeout-sec") {
             if (!takeValue(argc, argv, &index, argument, &value)) {
                 return false;
             }
             std::uint64_t parsed = 0;
             const bool allows_zero = argument == "--derived" ||
-                argument == "--constraints";
+                argument == "--constraints" || argument == "--rule-sets";
             const bool valid = allows_zero
                 ? parseNonNegative(value, &parsed, argument.c_str())
                 : parseUnsigned(value, &parsed, argument.c_str());
@@ -268,6 +271,8 @@ bool parseOptions(int argc, char* argv[], Options* options) {
                 options->derived_count = static_cast<std::size_t>(parsed);
             } else if (argument == "--constraints") {
                 options->constraint_count = static_cast<std::size_t>(parsed);
+            } else if (argument == "--rule-sets") {
+                options->rule_set_count = static_cast<std::size_t>(parsed);
             } else {
                 options->rpc_timeout_sec = parsed;
             }
@@ -384,8 +389,8 @@ bool syncConstraints(
     const std::string& project_id,
     const std::string& prefix,
     const std::vector<std::string>& sequence_ids,
-    std::size_t count) {
-    if (count == 0) {
+    std::size_t count, std::size_t rule_sets) {
+    if (count == 0 && rule_sets == 0) {
         return true;
     }
     auto stub = pb::TimeseriesCoreService::NewStub(channel);
@@ -424,6 +429,32 @@ bool syncConstraints(
                     : term_index == 1 ? -0.5
                                       : 0.25);
             term->set_sample_offset(0);
+        }
+    }
+    for (std::size_t group = 0; group < rule_sets; ++group) {
+        const auto id = prefix + "-set-" + std::to_string(group);
+        for (std::size_t member = 0; member < 3; ++member) {
+            auto* item = request.add_items();
+            item->set_enabled(true);
+            auto* rule = item->mutable_rule();
+            rule->set_constraint_id(id + "-" + std::to_string(member));
+            rule->set_rule_set_id(id);
+            if (member < 2) {
+                rule->set_or_group_id("alternatives");
+            }
+            if (member == 1) {
+                rule->set_upper_bound(-1.0);
+            } else {
+                rule->set_upper_bound(1.0e9);
+            }
+            (*rule->mutable_variable_mapping())["x"] =
+                sequence_ids[(group * 3 + member) % sequence_ids.size()];
+            auto* term = rule->add_terms();
+            term->set_variable("x");
+            term->set_coefficient(1.0);
+            if (member == 2) {
+                term->set_aggregation(pb::CONSTRAINT_AGGREGATION_AVERAGE);
+            }
         }
     }
     pb::SyncConfigResponse response;
@@ -611,7 +642,7 @@ int run(const Options& options) {
         !syncWindow(channel, options.project_id, options.window_size_ms) ||
         !syncConstraints(
             channel, options.project_id, prefix, sequence_ids,
-            options.constraint_count) ||
+            options.constraint_count, options.rule_set_count) ||
         !syncDerived(
             channel, options.project_id, prefix, sequence_ids,
             options.derived_count)) {
@@ -636,6 +667,7 @@ int run(const Options& options) {
               << "  sample_ms=" << options.sample_interval_ms << '\n'
               << "  derived=" << options.derived_count << '\n'
               << "  constraints=" << options.constraint_count << '\n'
+              << "  rule_sets=" << options.rule_set_count << '\n'
               << "  cross_sequence_timestamp_skew_ms=0\n";
 
     Stats stats;

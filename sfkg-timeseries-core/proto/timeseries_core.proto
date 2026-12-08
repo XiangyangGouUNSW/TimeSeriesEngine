@@ -207,6 +207,8 @@ message ConstraintRule {
   // Rules with the same non-empty id form one OR clause. Different clauses,
   // and rules with an empty id, are combined with AND.
   string or_group_id = 7;
+  string rule_set_id = 8;
+  string rule_instance_id = 9;
 }
 
 message ConstraintTermValue {
@@ -387,6 +389,20 @@ message ConstraintResultMessage {
   repeated string violated_constraint_ids = 2;
   repeated string sequence_ids = 3;
   string project_id = 4;
+  ConstraintTransition transition = 5;
+}
+
+message ConstraintTransition {
+  enum Status {
+    UNSPECIFIED = 0;
+    VIOLATED = 1;
+    RECOVERED = 2;
+  }
+  string rule_set_id = 1;
+  string rule_instance_id = 2;
+  string transition_id = 3;
+  string incident_id = 4;
+  Status status = 5;
 }
 
 message IngestRequest {

@@ -8,6 +8,20 @@
 
 namespace sfkg::timeseries::core::internal {
 
+inline std::string constraintInstanceKey(const ConstraintRule& rule) {
+    // A length prefix avoids collisions even if IDs contain separators.
+    return std::to_string(rule.rule_set_id.size()) + ":" +
+        rule.rule_set_id + rule.rule_instance_id;
+}
+
+inline std::string constraintClauseKey(const ConstraintRule& rule) {
+    const auto instance = constraintInstanceKey(rule);
+    return std::to_string(instance.size()) + ":" + instance +
+        (rule.or_group_id.empty()
+            ? "s" + rule.constraint_id
+            : "g" + rule.or_group_id);
+}
+
 enum class ConstraintRuleKind {
     Sample,
     WindowAggregate
@@ -47,6 +61,10 @@ inline bool validateConstraintRule(
     std::string* error) {
     if (rule.constraint_id.empty()) {
         *error = "constraint_id must not be empty";
+        return false;
+    }
+    if (rule.rule_set_id.empty() && !rule.rule_instance_id.empty()) {
+        *error = "rule_instance_id requires rule_set_id";
         return false;
     }
     if (!rule.lower_bound && !rule.upper_bound) {

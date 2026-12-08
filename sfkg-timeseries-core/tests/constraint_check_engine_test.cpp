@@ -208,6 +208,26 @@ int main() {
         assert(violation.constraint_id == "independent-failure");
     }
 
+    // A passing alternative in another combination cannot mask a failure.
+    or_upper.rule_set_id = "rule-a";
+    aggregate_alternative.rule_set_id = "rule-b";
+    result = engine.checkConstraints(
+        {or_upper, aggregate_alternative}, or_window);
+    assert(result.operation.code == OperationCode::Ok);
+    assert(!result.satisfied);
+    assert(result.violations.size() == 1);
+    assert(result.violations.front().constraint_id == "or-upper");
+
+    // Instances from the same rule set also evaluate independently.
+    aggregate_alternative.rule_set_id = or_upper.rule_set_id;
+    or_upper.rule_instance_id = "device-a";
+    aggregate_alternative.rule_instance_id = "device-b";
+    result = engine.checkConstraints(
+        {or_upper, aggregate_alternative}, or_window);
+    assert(result.operation.code == OperationCode::Ok);
+    assert(!result.satisfied);
+    assert(result.violations.size() == 1);
+
     std::cout << "constraint_check_engine_test passed\n";
     return 0;
 }

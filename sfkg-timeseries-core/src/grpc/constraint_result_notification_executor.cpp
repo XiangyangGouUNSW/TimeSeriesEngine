@@ -54,8 +54,10 @@ OperationResult ConstraintResultNotificationExecutor::tryEnqueue(
     const ProjectId& project_id,
     Timestamp check_time_ms,
     std::vector<std::string> violated_constraint_ids,
-    std::vector<SequenceId> sequence_ids) {
-    if (violated_constraint_ids.empty()) {
+    std::vector<SequenceId> sequence_ids,
+    pb::ConstraintTransition transition) {
+    if (violated_constraint_ids.empty() &&
+        transition.status() == pb::ConstraintTransition::UNSPECIFIED) {
         return internal::ok(0, "no constraint violations to notify");
     }
 
@@ -78,7 +80,8 @@ OperationResult ConstraintResultNotificationExecutor::tryEnqueue(
         project_id,
         check_time_ms,
         std::move(violated_constraint_ids),
-        std::move(sequence_ids)});
+        std::move(sequence_ids),
+        std::move(transition)});
     condition_.notify_one();
     return internal::ok(
         queue_.back().violated_constraint_ids.size(),
@@ -118,7 +121,8 @@ void ConstraintResultNotificationExecutor::workerLoop() {
             event.project_id,
             event.check_time_ms,
             event.violated_constraint_ids,
-            event.sequence_ids);
+            event.sequence_ids,
+            event.transition);
         if (result.code != OperationCode::Ok &&
             result.code != OperationCode::PartialSuccess) {
             std::cerr << "constraint result notification failed after enqueue: "

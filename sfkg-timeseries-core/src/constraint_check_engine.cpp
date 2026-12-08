@@ -154,9 +154,7 @@ ConstraintCheckResult combineRuleOutcomes(
         result.evaluated_count += outcome.result.evaluated_count;
         result.pending_count += outcome.result.pending_count;
         const auto& rule = *outcome.rule;
-        const std::string key = rule.or_group_id.empty()
-            ? std::string{"\x1f"} + rule.constraint_id
-            : std::string{"\x1e"} + rule.or_group_id;
+        const auto key = internal::constraintClauseKey(rule);
         auto [found, inserted] = clause_index.emplace(key, clauses.size());
         if (inserted) {
             clauses.emplace_back();

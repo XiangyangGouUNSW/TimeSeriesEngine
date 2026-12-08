@@ -27,7 +27,8 @@ public:
         const ProjectId& project_id,
         Timestamp check_time_ms,
         const std::vector<std::string>& violated_constraint_ids,
-        const std::vector<SequenceId>& sequence_ids);
+        const std::vector<SequenceId>& sequence_ids,
+        const pb::ConstraintTransition& transition = {});
     OperationResult receiveConstraintResult(
         Timestamp check_time_ms,
         const std::vector<std::string>& violated_constraint_ids,

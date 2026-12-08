@@ -30,7 +30,8 @@ public:
         const ProjectId& project_id,
         Timestamp check_time_ms,
         std::vector<std::string> violated_constraint_ids,
-        std::vector<SequenceId> sequence_ids);
+        std::vector<SequenceId> sequence_ids,
+        pb::ConstraintTransition transition = {});
     OperationResult tryEnqueue(
         Timestamp check_time_ms,
         std::vector<std::string> violated_constraint_ids,
@@ -42,6 +43,7 @@ private:
         Timestamp check_time_ms{};
         std::vector<std::string> violated_constraint_ids;
         std::vector<SequenceId> sequence_ids;
+        pb::ConstraintTransition transition;
     };
 
     void workerLoop();

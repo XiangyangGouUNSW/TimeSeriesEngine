@@ -60,6 +60,7 @@ int main() {
 
     core::ConstraintRule rule;
     rule.constraint_id = "temperature-upper";
+    rule.rule_set_id = "temperature";
     rule.project_id = "project-a";
     rule.variable_mapping = {{"x", "temperature"}};
     rule.upper_bound = 10.0;
@@ -67,7 +68,20 @@ int main() {
     core::RuntimeConfigSnapshot<core::RuntimeConstraintConfig>
         constraint_snapshot;
     constraint_snapshot.project_id = "project-a";
-    constraint_snapshot.items = {{rule, true, "project-a"}};
+    auto alternative = rule;
+    alternative.constraint_id = "temperature-alternative";
+    alternative.upper_bound = 12.0;
+    alternative.or_group_id = "bounds";
+    rule.or_group_id = "bounds";
+    auto independent = rule;
+    independent.constraint_id = "pressure-upper";
+    independent.rule_set_id = "pressure";
+    independent.variable_mapping = {{"x", "pressure"}};
+    independent.upper_bound = 100.0;
+    constraint_snapshot.items = {
+        {rule, true, "project-a"},
+        {alternative, true, "project-a"},
+        {independent, true, "project-a"}};
     assert(registry.replaceConstraints(constraint_snapshot).code ==
         core::OperationCode::Ok);
 
@@ -95,25 +109,29 @@ int main() {
         registry,
         receiver);
 
-    auto response = ingest(service, "temperature", 0, 20.0);
+    auto response = ingest(service, "pressure", 1, 1.0);
+    assert(response.constraint_notification_result().message().find(
+               "notification skipped") != std::string::npos);
+    response = ingest(service, "temperature", 1, 20.0);
     assert(response.constraint_notification_result().code() ==
            proto::OPERATION_CODE_OK);
     assert(response.constraint_notification_result().message() ==
            "constraint result notification queued");
 
-    // The second ingest touches an unrelated sequence. The previous
-    // violation is still in the current window and must be reported again.
-    response = ingest(service, "pressure", 1, 1.0);
+    response = ingest(service, "temperature", 2, 20.0);
     assert(response.constraint_notification_result().code() ==
            proto::OPERATION_CODE_OK);
     assert(response.constraint_notification_result().message() ==
-           "constraint result notification queued");
+           "constraint state unchanged; notification skipped");
 
     // Correcting the violating timestamp clears the cached window state.
-    response = ingest(service, "temperature", 0, 5.0);
+    response = ingest(service, "temperature", 1, 5.0);
     assert(response.constraint_notification_result().message() ==
-           "no constraint violations; notification skipped");
-    response = ingest(service, "pressure", 2, 2.0);
+           "constraint state unchanged; notification skipped");
+    response = ingest(service, "temperature", 2, 5.0);
+    assert(response.constraint_notification_result().message() ==
+           "constraint result notification queued");
+    response = ingest(service, "pressure", 3, 2.0);
     assert(response.constraint_notification_result().message().find(
                "notification skipped") != std::string::npos);
 

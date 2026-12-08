@@ -35,8 +35,10 @@ OperationResult ConstraintResultReceiverClient::receiveConstraintResult(
     const ProjectId& project_id,
     Timestamp check_time_ms,
     const std::vector<std::string>& violated_constraint_ids,
-    const std::vector<SequenceId>& sequence_ids) {
-    if (violated_constraint_ids.empty()) {
+    const std::vector<SequenceId>& sequence_ids,
+    const pb::ConstraintTransition& transition) {
+    if (violated_constraint_ids.empty() &&
+        transition.status() == pb::ConstraintTransition::UNSPECIFIED) {
         return internal::ok(0, "no constraint violations to notify");
     }
     if (!stub_) {
@@ -47,6 +49,9 @@ OperationResult ConstraintResultReceiverClient::receiveConstraintResult(
     pb::ConstraintResultMessage request;
     request.set_project_id(project_id);
     request.set_check_time_ms(check_time_ms);
+    if (transition.status() != pb::ConstraintTransition::UNSPECIFIED) {
+        *request.mutable_transition() = transition;
+    }
     for (const auto& constraint_id : violated_constraint_ids) {
         request.add_violated_constraint_ids(constraint_id);
     }

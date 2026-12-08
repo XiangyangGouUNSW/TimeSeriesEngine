@@ -65,6 +65,27 @@ SFKG_CONSTRAINT_RESULT_RECEIVER_ADDRESS=222.29.156.142:9105 \
 
 约束使用宽安全范围，默认不会产生通知回调，但每次写入仍会执行约束检查；派生配置和约束数量可以通过命令行调整。
 
+组合规则开销可以用 `--constraints 0 --derived 0 --rule-sets N` 对比，
+例如取 `N=0、2、20`。每条组合是 `(A OR B) AND C`，A、B 检查逐点上界，
+C 检查窗口均值上界。各组合使用相同的 OR 组名，以覆盖组合之间的隔离。
+同一轮测试可设置 `--sequences 64 --rows 4096 --batch-rows 256 --workers 4
+--window-ms 100000 --sample-ms 1000`，每轮提交 262144 点。使用不同项目 ID
+隔离各轮数据。如果出现 `ingest queue is full`，记录失败点数并单独报告，
+不能把该轮接收速率当作无拒绝吞吐。
+
+同时测 Service 时，将客户端请求发到 Service HTTP 端口（默认 8080）的
+`POST /api/timeseries/data/ingest`。Service 的
+`TIMESERIES_CORE_GRPC_ADDRESS` 指向 Core，Core 的
+`SFKG_CONSTRAINT_RESULT_RECEIVER_ADDRESS` 指向 Service 的 9105。
+同一容器网络内可以用服务名和容器端口。只在本机测试时，端口可以映射到
+回环地址，例如 Core `127.0.0.1:15051:50051`，Service
+`127.0.0.1:18080:8080`，9105 留在容器网络内。
+Service 的 HTTP 成功表示点进入发送队列。用 `logs/throughput.log` 的
+`sent` 和 `err` 检查向 Core 发送的进度，再用 Core
+`queryHistoryOverview` 的点数确认 TDengine 最终写入。
+隔离 KG 开销时，在 Service 设置 `TIMESERIES_DATA_INGEST_ENABLED=false`
+和 `TIMESERIES_READ_FROM_GSTORE=false`。
+
 `--project-id` 是本次测试使用的租户范围。测试客户端会把它同时写入配置同步请求、窗口配置
 请求和每个写入请求；不同项目可以复用相同的序列 ID，Core 仍会分别维护配置、热窗口和
 TDengine 原始数据。未指定时客户端使用 `grpc-ordered-load-test`，而不是与其他测试共享
