@@ -19,6 +19,7 @@ public class GrpcServerConfig {
 
     private final AnomalyResultReceiverGrpcService anomalyResultReceiverService;
     private final ConstraintResultReceiverGrpcService constraintResultReceiverService;
+    private final GrpcClientProperties grpcProperties;
     private final int grpcServerPort;
     private final int analysisReceiverPort;
     private Server server;
@@ -27,27 +28,37 @@ public class GrpcServerConfig {
     public GrpcServerConfig(
             AnomalyResultReceiverGrpcService anomalyResultReceiverService,
             ConstraintResultReceiverGrpcService constraintResultReceiverService,
+            GrpcClientProperties grpcProperties,
             @Value("${timeseries.grpc.server-port:9105}") int grpcServerPort,
             @Value("${timeseries.grpc.analysis-receiver-port:9106}") int analysisReceiverPort) {
         this.anomalyResultReceiverService = anomalyResultReceiverService;
         this.constraintResultReceiverService = constraintResultReceiverService;
+        this.grpcProperties = grpcProperties;
         this.grpcServerPort = grpcServerPort;
         this.analysisReceiverPort = analysisReceiverPort;
     }
 
     @jakarta.annotation.PostConstruct
     public void start() throws IOException {
-        server = ServerBuilder.forPort(grpcServerPort)
-                .addService(constraintResultReceiverService)
-                .build()
-                .start();
-        LOG.info("gRPC receiver server started on port {} (Constraint)", grpcServerPort);
+        if (grpcProperties.isCoreEnabled()) {
+            server = ServerBuilder.forPort(grpcServerPort)
+                    .addService(constraintResultReceiverService)
+                    .build()
+                    .start();
+            LOG.info("gRPC receiver server started on port {} (Constraint)", grpcServerPort);
+        } else {
+            LOG.info("Core gRPC communication disabled; constraint result receiver not started");
+        }
 
-        analysisServer = ServerBuilder.forPort(analysisReceiverPort)
-                .addService(anomalyResultReceiverService)
-                .build()
-                .start();
-        LOG.info("gRPC analysis result receiver server started on port {}", analysisReceiverPort);
+        if (grpcProperties.isAnalysisEnabled()) {
+            analysisServer = ServerBuilder.forPort(analysisReceiverPort)
+                    .addService(anomalyResultReceiverService)
+                    .build()
+                    .start();
+            LOG.info("gRPC analysis result receiver server started on port {}", analysisReceiverPort);
+        } else {
+            LOG.info("Analysis gRPC communication disabled; analysis result receiver not started");
+        }
 
         Runtime.getRuntime().addShutdownHook(new Thread(() -> {
             LOG.info("Shutting down gRPC servers...");

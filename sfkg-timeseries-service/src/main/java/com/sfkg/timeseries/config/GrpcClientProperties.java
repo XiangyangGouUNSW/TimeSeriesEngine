@@ -9,6 +9,8 @@ import org.springframework.stereotype.Component;
 @ConfigurationProperties(prefix = "timeseries.grpc")
 public class GrpcClientProperties {
 
+    private boolean coreEnabled = true;
+    private boolean analysisEnabled = true;
     private String coreAddress;
     private String anomalyAddress;
     private String forecastAddress;

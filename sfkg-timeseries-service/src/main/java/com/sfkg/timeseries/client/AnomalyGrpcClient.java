@@ -54,6 +54,9 @@ public class AnomalyGrpcClient {
     }
 
     public SyncResult syncAnomalyTask(TimeseriesAnomalyTask task) {
+        if (!grpcClientProperties.isAnalysisEnabled()) {
+            return communicationDisabled("SyncAnomalyTask");
+        }
         String address = grpcClientProperties.getAnomalyAddress();
         if (isBlank(address)) {
             return notConfigured("SyncAnomalyTask");
@@ -104,6 +107,9 @@ public class AnomalyGrpcClient {
     }
 
     public SyncResult updateAnomalyTaskStatus(String projectId, String taskId, String status) {
+        if (!grpcClientProperties.isAnalysisEnabled()) {
+            return communicationDisabled("UpdateTaskStatus");
+        }
         String address = grpcClientProperties.getAnomalyAddress();
         if (isBlank(address)) {
             return notConfigured("UpdateTaskStatus");
@@ -132,6 +138,10 @@ public class AnomalyGrpcClient {
     }
 
     public AnomalyResultVO queryAnomalyResult(AnomalyResultQueryRequest request) {
+        if (!grpcClientProperties.isAnalysisEnabled()) {
+            LOG.info("[{}] queryAnomalyResults skipped: communication disabled", SERVICE_NAME);
+            return new AnomalyResultVO();
+        }
         String address = grpcClientProperties.getAnomalyAddress();
         if (isBlank(address)) {
             LOG.info("[{}] queryAnomalyResults skipped: address not configured", SERVICE_NAME);
@@ -231,6 +241,11 @@ public class AnomalyGrpcClient {
     private SyncResult notConfigured(String operation) {
         LOG.info("[{}] {} skipped: analysis address not configured", SERVICE_NAME, operation);
         return SyncResult.fail("analysis address not configured");
+    }
+
+    private SyncResult communicationDisabled(String operation) {
+        LOG.info("[{}] {} skipped: communication disabled", SERVICE_NAME, operation);
+        return SyncResult.of(true, "analysis communication disabled; operation skipped");
     }
 
     private static String nullToEmpty(String v) { return v != null ? v : ""; }

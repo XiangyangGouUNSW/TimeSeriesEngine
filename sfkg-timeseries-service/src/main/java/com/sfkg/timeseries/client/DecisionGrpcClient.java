@@ -40,6 +40,10 @@ public class DecisionGrpcClient {
     }
 
     public DiagnosisResultVO generateDiagnosisResult(DecisionContext context) {
+        if (!grpcClientProperties.isAnalysisEnabled()) {
+            LOG.info("[{}] generateDiagnosis skipped: communication disabled", SERVICE_NAME);
+            return new DiagnosisResultVO();
+        }
         String address = grpcClientProperties.getDecisionAddress();
         if (isBlank(address)) {
             LOG.info("[{}] generateDiagnosis skipped: address not configured", SERVICE_NAME);
@@ -70,6 +74,10 @@ public class DecisionGrpcClient {
     }
 
     public DecisionSuggestionVO generateDecisionSuggestion(DecisionContext context) {
+        if (!grpcClientProperties.isAnalysisEnabled()) {
+            LOG.info("[{}] generateSuggestion skipped: communication disabled", SERVICE_NAME);
+            return new DecisionSuggestionVO();
+        }
         String address = grpcClientProperties.getDecisionAddress();
         if (isBlank(address)) {
             LOG.info("[{}] generateSuggestion skipped: address not configured", SERVICE_NAME);

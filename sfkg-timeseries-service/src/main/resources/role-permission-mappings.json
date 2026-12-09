@@ -4,12 +4,24 @@
     "CONFIG_INFO",
     "TASK_INFO"
   ],
-  "User": [
+  "DataEngineer": [
+    "HISTORY_DATA",
     "CONFIG_INFO",
     "TASK_INFO"
   ],
+  "OntologyExpert": [
+    "CONFIG_INFO"
+  ],
   "KnowledgeReviewer": [
     "HISTORY_DATA",
+    "CONFIG_INFO",
+    "TASK_INFO"
+  ],
+  "BusinessAnalyst": [
+    "HISTORY_DATA",
+    "TASK_INFO"
+  ],
+  "User": [
     "CONFIG_INFO",
     "TASK_INFO"
   ]

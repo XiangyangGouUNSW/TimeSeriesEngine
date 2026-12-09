@@ -53,6 +53,9 @@ public class ForecastGrpcClient {
     }
 
     public SyncResult syncForecastTask(TimeseriesForecastTask task) {
+        if (!grpcClientProperties.isAnalysisEnabled()) {
+            return communicationDisabled("SyncForecastTask");
+        }
         String address = grpcClientProperties.getForecastAddress();
         if (isBlank(address)) {
             return notConfigured("SyncForecastTask");
@@ -114,6 +117,9 @@ public class ForecastGrpcClient {
     }
 
     public SyncResult updateForecastTaskStatus(String projectId, String taskId, String status) {
+        if (!grpcClientProperties.isAnalysisEnabled()) {
+            return communicationDisabled("UpdateTaskStatus");
+        }
         String address = grpcClientProperties.getForecastAddress();
         if (isBlank(address)) {
             return notConfigured("UpdateTaskStatus");
@@ -146,6 +152,10 @@ public class ForecastGrpcClient {
     }
 
     public ForecastResultVO queryForecastResult(ForecastResultQueryRequest request) {
+        if (!grpcClientProperties.isAnalysisEnabled()) {
+            LOG.info("[{}] queryForecastResults skipped: communication disabled", SERVICE_NAME);
+            return new ForecastResultVO();
+        }
         String address = grpcClientProperties.getForecastAddress();
         if (isBlank(address)) {
             LOG.info("[{}] queryForecastResults skipped: address not configured", SERVICE_NAME);
@@ -210,6 +220,11 @@ public class ForecastGrpcClient {
     private SyncResult notConfigured(String operation) {
         LOG.info("[{}] {} skipped: forecast address not configured", SERVICE_NAME, operation);
         return SyncResult.fail("forecast address not configured");
+    }
+
+    private SyncResult communicationDisabled(String operation) {
+        LOG.info("[{}] {} skipped: communication disabled", SERVICE_NAME, operation);
+        return SyncResult.of(true, "analysis communication disabled; operation skipped");
     }
 
     private static String nullToEmpty(String v) { return v != null ? v : ""; }

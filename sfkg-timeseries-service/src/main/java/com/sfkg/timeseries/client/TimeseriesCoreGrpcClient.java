@@ -122,6 +122,9 @@ public class TimeseriesCoreGrpcClient {
     // ── instance config ────────────────────────────────────────────────
 
     public SyncResult syncInstanceConfig(TimeseriesInstanceConfig config) {
+        if (!grpcClientProperties.isCoreEnabled()) {
+            return communicationDisabled("syncInstanceConfigs");
+        }
         String address = grpcClientProperties.getCoreAddress();
         if (isBlank(address)) {
             return notConfigured("syncInstanceConfigs");
@@ -147,6 +150,9 @@ public class TimeseriesCoreGrpcClient {
     }
 
     public SyncResult syncInstanceConfigs(List<TimeseriesInstanceConfig> configs) {
+        if (!grpcClientProperties.isCoreEnabled()) {
+            return communicationDisabled("syncInstanceConfigs");
+        }
         String address = grpcClientProperties.getCoreAddress();
         if (isBlank(address)) {
             return notConfigured("syncInstanceConfigs");
@@ -176,6 +182,9 @@ public class TimeseriesCoreGrpcClient {
     // ── constraint config ──────────────────────────────────────────────
 
     public SyncResult syncConstraintConfig(TimeseriesConstraint constraint) {
+        if (!grpcClientProperties.isCoreEnabled()) {
+            return communicationDisabled("syncConstraints");
+        }
         String address = grpcClientProperties.getCoreAddress();
         if (isBlank(address)) {
             return notConfigured("syncConstraints");
@@ -202,6 +211,9 @@ public class TimeseriesCoreGrpcClient {
      * 用于 OR 组批量创建（同组规则同时到达，避免中途求值产生半组状态）。
      */
     public SyncResult syncConstraintConfigs(List<TimeseriesConstraint> constraints) {
+        if (!grpcClientProperties.isCoreEnabled()) {
+            return communicationDisabled("syncConstraints");
+        }
         String address = grpcClientProperties.getCoreAddress();
         if (isBlank(address)) {
             return notConfigured("syncConstraints");
@@ -294,6 +306,9 @@ public class TimeseriesCoreGrpcClient {
     // ── relation config ────────────────────────────────────────────────
 
     public SyncResult syncRelationConfig(TimeseriesRelation relation) {
+        if (!grpcClientProperties.isCoreEnabled()) {
+            return communicationDisabled("syncRelations");
+        }
         String address = grpcClientProperties.getCoreAddress();
         if (isBlank(address)) {
             return notConfigured("syncRelations");
@@ -349,6 +364,9 @@ public class TimeseriesCoreGrpcClient {
 
     public SyncResult syncWindowConfig(String projectId, long windowSizeMs) {
         projectId = ProjectIdValidator.require(projectId);
+        if (!grpcClientProperties.isCoreEnabled()) {
+            return communicationDisabled("syncWindowConfig");
+        }
         String address = grpcClientProperties.getCoreAddress();
         if (isBlank(address)) {
             return notConfigured("syncWindowConfig");
@@ -371,6 +389,9 @@ public class TimeseriesCoreGrpcClient {
             return SyncResult.fail("derived series request is null");
         }
         request.setProjectId(ProjectIdValidator.require(request.getProjectId()));
+        if (!grpcClientProperties.isCoreEnabled()) {
+            return communicationDisabled("syncDerivedSeriesConfigs");
+        }
         String address = grpcClientProperties.getCoreAddress();
         if (isBlank(address)) {
             return notConfigured("syncDerivedSeriesConfigs");
@@ -539,6 +560,9 @@ public class TimeseriesCoreGrpcClient {
                 return SyncResult.fail("invalid ingest point at index " + index + ": " + valueError);
             }
         }
+        if (!grpcClientProperties.isCoreEnabled()) {
+            return communicationDisabled("ingestData");
+        }
         String address = grpcClientProperties.getCoreAddress();
         if (isBlank(address)) {
             return notConfigured("ingestData");
@@ -607,6 +631,10 @@ public class TimeseriesCoreGrpcClient {
     // ── history data query ─────────────────────────────────────────────
 
     public HistoryDataVO queryHistoryData(HistoryDataQueryRequest request) {
+        if (!grpcClientProperties.isCoreEnabled()) {
+            logCommunicationDisabled("queryHistoryData");
+            return new HistoryDataVO();
+        }
         String address = grpcClientProperties.getCoreAddress();
         if (isBlank(address)) {
             LOG.warn("[{}] queryHistoryData skipped: address not configured", SERVICE_NAME);
@@ -680,6 +708,10 @@ public class TimeseriesCoreGrpcClient {
     // ── history overview ──────────────────────────────────────────────
 
     public Map<String, Object> queryHistoryOverview(HistoryDataQueryRequest request) {
+        if (!grpcClientProperties.isCoreEnabled()) {
+            logCommunicationDisabled("queryHistoryOverview");
+            return Map.of();
+        }
         String address = grpcClientProperties.getCoreAddress();
         if (isBlank(address)) {
             return Map.of("error", "core address not configured");
@@ -727,6 +759,10 @@ public class TimeseriesCoreGrpcClient {
     // ── window data ──────────────────────────────────────────────────
 
     public Map<String, Object> queryWindowData(HistoryDataQueryRequest request) {
+        if (!grpcClientProperties.isCoreEnabled()) {
+            logCommunicationDisabled("queryWindowData");
+            return Map.of();
+        }
         String address = grpcClientProperties.getCoreAddress();
         if (isBlank(address)) {
             return Map.of("error", "core address not configured");
@@ -797,6 +833,10 @@ public class TimeseriesCoreGrpcClient {
     public AlignedWindowData alignWindowData(String projectId, List<String> seqIds, String dependentSequenceId,
                                              List<String> relationIds,
                                              LocalDateTime startTime, LocalDateTime endTime) {
+        if (!grpcClientProperties.isCoreEnabled()) {
+            logCommunicationDisabled("alignWindowData");
+            return null;
+        }
         String address = grpcClientProperties.getCoreAddress();
         if (isBlank(address)) {
             LOG.warn("[{}] alignWindowData skipped: address not configured", SERVICE_NAME);
@@ -851,6 +891,10 @@ public class TimeseriesCoreGrpcClient {
     public ComputeStatisticsResponse computeBasicStatistics(String projectId, AlignedWindowData alignedData,
                                                             List<String> seqIds, String dependentSequenceId,
                                                             String relationId) {
+        if (!grpcClientProperties.isCoreEnabled()) {
+            logCommunicationDisabled("computeBasicStatistics");
+            return null;
+        }
         String address = grpcClientProperties.getCoreAddress();
         if (isBlank(address)) {
             LOG.warn("[{}] computeBasicStatistics skipped: address not configured", SERVICE_NAME);
@@ -978,6 +1022,15 @@ public class TimeseriesCoreGrpcClient {
     private SyncResult notConfigured(String operation) {
         LOG.info("[{}] {} skipped: core address not configured", SERVICE_NAME, operation);
         return SyncResult.fail("core address not configured");
+    }
+
+    private SyncResult communicationDisabled(String operation) {
+        logCommunicationDisabled(operation);
+        return SyncResult.of(true, "core communication disabled; operation skipped");
+    }
+
+    private void logCommunicationDisabled(String operation) {
+        LOG.info("[{}] {} skipped: communication disabled", SERVICE_NAME, operation);
     }
 
     private static String nullToEmpty(String v) { return v != null ? v : ""; }
