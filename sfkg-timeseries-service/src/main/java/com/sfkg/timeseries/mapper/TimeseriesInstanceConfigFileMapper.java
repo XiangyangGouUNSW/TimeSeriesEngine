@@ -78,6 +78,9 @@ public class TimeseriesInstanceConfigFileMapper implements TimeseriesInstanceCon
         return equalsIfPresent(request.getSequenceId(), entity.getSequenceId())
                 && equalsIfPresent(request.getCategoryId(), entity.getCategoryId())
                 && equalsIfPresent(request.getDeviceInstanceId(), entity.getDeviceInstanceId())
+                && equalsIfPresent(request.getDeviceName(), entity.getDeviceName())
+                && equalsIfPresent(request.getAttributeName(), entity.getAttributeName())
+                && equalsIfPresent(request.getGraphId(), entity.getGraphId())
                 && equalsTextIfPresent(request.getAccessStatus(), entity.getAccessStatus());
     }
 

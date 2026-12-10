@@ -9,5 +9,8 @@ public class InstanceConfigQueryRequest {
     private String sequenceId;
     private String categoryId;
     private String deviceInstanceId;
+    private String deviceName;
+    private String attributeName;
+    private String graphId;
     private String accessStatus;
 }

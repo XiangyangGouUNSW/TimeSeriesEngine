@@ -14,6 +14,10 @@ public class TimeseriesInstanceConfig {
     private String categoryName;
     private String deviceInstanceId;
     private String deviceInstanceName;
+    private String deviceName;
+    private String attributeName;
+    private String graphId;
+    private String timeseriesNodeId;
     private String dataSourceId;
     private String accessStatus;
     private String dataType;

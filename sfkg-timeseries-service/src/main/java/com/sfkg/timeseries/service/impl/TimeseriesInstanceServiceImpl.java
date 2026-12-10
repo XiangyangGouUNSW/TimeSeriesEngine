@@ -8,6 +8,8 @@ import java.util.stream.Collectors;
 
 import org.springframework.beans.BeanUtils;
 import org.springframework.stereotype.Service;
+import org.springframework.beans.factory.annotation.Autowired;
+import com.sfkg.timeseries.graph.DeviceGraphSyncService;
 
 import com.sfkg.timeseries.cache.CachedTable;
 import com.sfkg.timeseries.cache.TimeseriesCacheManager;
@@ -39,6 +41,12 @@ public class TimeseriesInstanceServiceImpl implements TimeseriesInstanceService 
     private final TimeseriesMemoryCache memoryCache;
     private final TimeseriesCacheManager cacheManager;
     private final TimeseriesCoreGrpcClient coreGrpcClient;
+    private DeviceGraphSyncService graphSync;
+
+    @Autowired
+    public void setGraphSync(DeviceGraphSyncService graphSync) {
+        this.graphSync = graphSync;
+    }
 
     public TimeseriesInstanceServiceImpl(
             TimeseriesInstanceConfigMapper instanceConfigMapper,
@@ -145,6 +153,7 @@ public class TimeseriesInstanceServiceImpl implements TimeseriesInstanceService 
         });
 
         try {
+            if (graphSync != null) graphSync.bindInstance(entity, previous);
             DownstreamSyncValidator.requireSuccess("Core", coreGrpcClient.syncInstanceConfig(entity));
 
             // Re-sync relations that reference this instance's category (for category-level expansion)
@@ -173,7 +182,12 @@ public class TimeseriesInstanceServiceImpl implements TimeseriesInstanceService 
             restoreInstanceCache(entity.getProjectId(), sequenceId, previous);
             throw exception;
         }
-        instanceConfigMapper.insert(entity);
+        try {
+            instanceConfigMapper.insert(entity);
+        } catch (RuntimeException exception) {
+            restoreInstanceCache(entity.getProjectId(), sequenceId, previous);
+            throw exception;
+        }
 
         return sequenceId;
     }
@@ -293,6 +307,9 @@ public class TimeseriesInstanceServiceImpl implements TimeseriesInstanceService 
                 && equalsIfPresent(request.getSequenceId(), entity.getSequenceId())
                 && equalsIfPresent(request.getCategoryId(), entity.getCategoryId())
                 && equalsIfPresent(request.getDeviceInstanceId(), entity.getDeviceInstanceId())
+                && equalsIfPresent(request.getDeviceName(), entity.getDeviceName())
+                && equalsIfPresent(request.getAttributeName(), entity.getAttributeName())
+                && equalsIfPresent(request.getGraphId(), entity.getGraphId())
                 && equalsTextIfPresent(request.getAccessStatus(), entity.getAccessStatus());
     }
 

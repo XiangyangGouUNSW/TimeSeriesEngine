@@ -1,0 +1,243 @@
+package com.sfkg.timeseries.graph;
+
+import com.fasterxml.jackson.core.JsonProcessingException;
+import com.fasterxml.jackson.databind.ObjectMapper;
+import com.sfkg.timeseries.cache.CachedTable;
+import com.sfkg.timeseries.cache.TimeseriesMemoryCache;
+import com.sfkg.timeseries.common.BusinessException;
+import com.sfkg.timeseries.config.GraphApiProperties;
+import com.sfkg.timeseries.dto.TimeseriesDataSaveRequest.IngestPointDTO;
+import com.sfkg.timeseries.entity.TimeseriesEvent;
+import com.sfkg.timeseries.entity.TimeseriesInstanceConfig;
+import com.sfkg.timeseries.mapper.GraphEventOutbox;
+import java.nio.charset.StandardCharsets;
+import java.util.ArrayList;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.Objects;
+import java.util.UUID;
+import java.util.concurrent.ConcurrentHashMap;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+import org.springframework.context.event.EventListener;
+import org.springframework.scheduling.annotation.Scheduled;
+import org.springframework.stereotype.Service;
+
+@Service
+public class DeviceGraphSyncService {
+    private static final Logger LOG = LoggerFactory.getLogger(DeviceGraphSyncService.class);
+    private final GraphApiProperties properties;
+    private final GraphApiClient client;
+    private final TimeseriesMemoryCache cache;
+    private final GraphEventOutbox outbox;
+    private final ObjectMapper json;
+    private final Object[] deviceLocks = new Object[64];
+    private final Map<SequenceKey, SampleState> samples = new ConcurrentHashMap<>();
+
+    public DeviceGraphSyncService(GraphApiProperties properties, GraphApiClient client,
+            TimeseriesMemoryCache cache, GraphEventOutbox outbox, ObjectMapper json) {
+        this.properties = properties;
+        this.client = client;
+        this.cache = cache;
+        this.outbox = outbox;
+        this.json = json;
+        for (int i = 0; i < deviceLocks.length; i++) deviceLocks[i] = new Object();
+    }
+
+    public void bindInstance(TimeseriesInstanceConfig instance, TimeseriesInstanceConfig previous) {
+        if (!present(instance.getGraphId()) && !present(instance.getDeviceName())
+                && !present(instance.getAttributeName()) && previous != null && hasBinding(previous)) {
+            instance.setGraphId(previous.getGraphId());
+            instance.setDeviceName(previous.getDeviceName());
+            instance.setAttributeName(previous.getAttributeName());
+        }
+        boolean any = present(instance.getGraphId()) || present(instance.getDeviceName()) || present(instance.getAttributeName());
+        if (!any) return;
+        if (!hasBinding(instance)) throw new BusinessException("graphId, deviceName and attributeName must be provided together");
+        if (!properties.isEnabled()) throw new BusinessException("enable timeseries.graph-api.enabled before binding a graph device");
+        client.validateConfiguration();
+        instance.setGraphId(instance.getGraphId().trim());
+        instance.setDeviceName(instance.getDeviceName().trim());
+        instance.setAttributeName(instance.getAttributeName().trim());
+        if (!instance.getGraphId().matches("[A-Za-z0-9_-]{1,200}")
+                || instance.getDeviceName().length() > 300 || instance.getAttributeName().length() > 150
+                || "__provenance".equals(instance.getAttributeName())) {
+            throw new BusinessException("invalid graphId, deviceName or attributeName");
+        }
+        if (previous != null && hasBinding(previous) && (!Objects.equals(previous.getGraphId(), instance.getGraphId())
+                || !Objects.equals(previous.getDeviceName(), instance.getDeviceName())
+                || !Objects.equals(previous.getAttributeName(), instance.getAttributeName()))) {
+            throw new BusinessException("graph binding cannot be changed in place; create a new sequence for another device attribute");
+        }
+        String name = nodeName(instance);
+        synchronized (lock(instance.getGraphId(), instance.getDeviceName())) {
+            GraphApiClient.Entity device = requireDevice(instance.getGraphId(), instance.getDeviceName());
+            Map<String, Object> metadata = new LinkedHashMap<>();
+            metadata.put("projectId", instance.getProjectId());
+            metadata.put("sequenceId", instance.getSequenceId());
+            metadata.put("deviceName", instance.getDeviceName());
+            metadata.put("attributeName", instance.getAttributeName());
+            metadata.put("dataType", instance.getDataType());
+            GraphApiClient.Entity sequence = client.findEntity(instance.getGraphId(), name).orElseGet(() ->
+                    client.createEntity(instance.getGraphId(), name, properties.getTimeseriesType(), metadata));
+            requireOwnership(sequence, properties.getTimeseriesType(), instance.getProjectId(), "sequenceId", instance.getSequenceId());
+            client.updateAttributes(instance.getGraphId(), sequence, metadata);
+            // Do not reset an already populated device attribute when editing an instance.
+            if (!device.attributes().containsKey(instance.getAttributeName())) {
+                client.updateAttributes(instance.getGraphId(), device, Map.of(instance.getAttributeName(), ""));
+            }
+            client.link(instance.getGraphId(), List.of(GraphApiClient.relation(
+                    device.id(), sequence.id(), properties.getDeviceRelation())));
+            instance.setDeviceInstanceId(device.id());
+            instance.setDeviceInstanceName(instance.getDeviceName());
+            instance.setTimeseriesNodeId(sequence.id());
+            LOG.info("Graph instance binding success: project={} sequence={} graph={}",
+                    instance.getProjectId(), instance.getSequenceId(), instance.getGraphId());
+        }
+    }
+
+    public void recordPoint(IngestPointDTO point) {
+        if (!properties.isEnabled()) return;
+        TimeseriesInstanceConfig instance = cache.getInstanceBySequenceId(point.getProjectId(), point.getSequenceId());
+        if (instance == null || !hasBinding(instance) || !present(instance.getTimeseriesNodeId())) return;
+        String value;
+        if (point.getDoubleValue() != null) value = Double.toString(point.getDoubleValue());
+        else if (point.getInt64Value() != null) value = Long.toString(point.getInt64Value());
+        else if (point.getBoolValue() != null) value = Boolean.toString(point.getBoolValue());
+        else value = point.getStringValue();
+        if (value == null || point.getTime() == null) return;
+        Sample sample = new Sample(instance.getProjectId(), instance.getSequenceId(), instance.getGraphId(),
+                instance.getDeviceName(), instance.getAttributeName(), point.getTime(), value);
+        samples.computeIfAbsent(new SequenceKey(point.getProjectId(), point.getSequenceId()), key -> new SampleState())
+                .accept(sample);
+    }
+
+    @Scheduled(fixedDelayString = "${timeseries.graph-api.update-interval-millis:10000}",
+            initialDelayString = "${timeseries.graph-api.update-interval-millis:10000}")
+    public synchronized void flushSamples() {
+        if (!properties.isEnabled()) return;
+        Map<DeviceKey, List<Sample>> groups = new LinkedHashMap<>();
+        samples.values().forEach(state -> {
+            Sample sample = state.pending();
+            if (sample != null) groups.computeIfAbsent(new DeviceKey(sample.graphId(), sample.deviceName()), key -> new ArrayList<>()).add(sample);
+        });
+        for (var group : groups.entrySet()) {
+            try {
+                synchronized (lock(group.getKey().graphId(), group.getKey().deviceName())) {
+                    GraphApiClient.Entity device = requireDevice(group.getKey().graphId(), group.getKey().deviceName());
+                    Map<String, Object> patch = new LinkedHashMap<>();
+                    group.getValue().forEach(sample -> patch.put(sample.attributeName(), sample.value()));
+                    client.updateAttributes(group.getKey().graphId(), device, patch);
+                    group.getValue().forEach(sample -> samples.get(new SequenceKey(sample.projectId(), sample.sequenceId())).complete(sample));
+                }
+                LOG.info("Graph sampled attribute update success: graph={} device={} attributes={}",
+                        group.getKey().graphId(), group.getKey().deviceName(), group.getValue().size());
+            } catch (RuntimeException e) {
+                LOG.warn("Graph sampled attribute update pending retry: graph={} reason={}", group.getKey().graphId(), e.getMessage());
+            }
+        }
+    }
+
+    @EventListener
+    public void onEvent(TimeseriesEvent event) {
+        if (properties.isEnabled() && "CONSTRAINT_CHECK".equals(event.getEventSource())) outbox.enqueue(event);
+    }
+
+    @Scheduled(fixedDelayString = "${timeseries.graph-api.event-flush-millis:1000}",
+            initialDelayString = "${timeseries.graph-api.event-flush-millis:1000}")
+    public synchronized void flushEvents() {
+        if (!properties.isEnabled() || !cache.isLoaded(CachedTable.INSTANCE_CONFIG)) return;
+        for (GraphEventOutbox.Job job : outbox.pending(properties.getEventBatchSize())) {
+            try {
+                projectEvent(job.getEvent());
+                outbox.complete(job);
+            } catch (RuntimeException e) {
+                LOG.warn("Graph event projection pending retry: project={} event={} reason={}",
+                        job.getEvent().getProjectId(), job.getEvent().getEventId(), e.getMessage());
+            }
+        }
+    }
+
+    private void projectEvent(TimeseriesEvent event) {
+        Map<String, List<String>> targets = new LinkedHashMap<>();
+        for (String sequenceId : event.getRelatedSequences() == null ? List.<String>of() : event.getRelatedSequences()) {
+            TimeseriesInstanceConfig instance = cache.getInstanceBySequenceId(event.getProjectId(), sequenceId);
+            if (instance != null && hasBinding(instance) && present(instance.getTimeseriesNodeId())) {
+                targets.computeIfAbsent(instance.getGraphId(), key -> new ArrayList<>()).add(instance.getTimeseriesNodeId());
+            }
+        }
+        Map<String, Object> attributes = new LinkedHashMap<>();
+        attributes.put("projectId", event.getProjectId());
+        attributes.put("eventId", event.getEventId());
+        attributes.put("eventSource", event.getEventSource());
+        attributes.put("eventName", Objects.toString(event.getEventName(), ""));
+        attributes.put("eventDescription", Objects.toString(event.getEventDescription(), ""));
+        attributes.put("eventLevel", Objects.toString(event.getEventLevel(), ""));
+        attributes.put("ruleSetId", Objects.toString(event.getRuleSetId(), ""));
+        attributes.put("ruleInstanceId", Objects.toString(event.getRuleInstanceId(), ""));
+        try {
+            attributes.put("relatedRules", json.writeValueAsString(event.getRelatedRules() == null ? List.of() : event.getRelatedRules()));
+            attributes.put("relatedSequences", json.writeValueAsString(event.getRelatedSequences() == null ? List.of() : event.getRelatedSequences()));
+        } catch (JsonProcessingException e) {
+            throw new BusinessException("cannot serialize graph event references");
+        }
+        attributes.put("eventTime", String.valueOf(event.getEventTime()));
+        attributes.put("status", event.getRecoveredAt() == null ? "VIOLATED" : "RECOVERED");
+        if (event.getRecoveredAt() != null) attributes.put("recoveredAt", event.getRecoveredAt().toString());
+        String name = "event_" + event.getProjectId() + "_" + event.getEventId();
+        if (name.length() > 500) name = "event_" + UUID.nameUUIDFromBytes(name.getBytes(StandardCharsets.UTF_8));
+        for (var group : targets.entrySet()) {
+            String graphId = group.getKey();
+            GraphApiClient.Entity node = client.findEntity(graphId, name).orElse(null);
+            if (node == null) node = client.createEntity(graphId, name, properties.getEventType(), attributes);
+            requireOwnership(node, properties.getEventType(), event.getProjectId(), "eventId", event.getEventId());
+            client.updateAttributes(graphId, node, attributes);
+            List<Map<String, Object>> relations = new ArrayList<>();
+            for (String target : group.getValue().stream().distinct().toList()) {
+                relations.add(GraphApiClient.relation(node.id(), target, properties.getEventRelation()));
+            }
+            client.link(graphId, relations);
+            LOG.info("Graph constraint event projection success: project={} event={} graph={}",
+                    event.getProjectId(), event.getEventId(), graphId);
+        }
+    }
+
+    private GraphApiClient.Entity requireDevice(String graphId, String name) {
+        return client.findEntity(graphId, name).orElseThrow(() -> new BusinessException("graph device not found: " + name));
+    }
+
+    private void requireOwnership(GraphApiClient.Entity entity, String type, String projectId, String key, String id) {
+        if (!type.equals(entity.type()) || !Objects.equals(projectId, entity.attributes().get("projectId"))
+                || !Objects.equals(id, entity.attributes().get(key))) {
+            throw new BusinessException("graph node name is already bound to another sequence/event: " + entity.name());
+        }
+    }
+
+    public static boolean hasBinding(TimeseriesInstanceConfig instance) {
+        return present(instance.getGraphId()) && present(instance.getDeviceName()) && present(instance.getAttributeName());
+    }
+
+    private static String nodeName(TimeseriesInstanceConfig instance) {
+        return instance.getDeviceName() + "_" + instance.getAttributeName() + "_sequence";
+    }
+
+    private Object lock(String graphId, String deviceName) {
+        return deviceLocks[Math.floorMod(Objects.hash(graphId, deviceName), deviceLocks.length)];
+    }
+
+    private static boolean present(String value) { return value != null && !value.isBlank(); }
+    private record SequenceKey(String projectId, String sequenceId) {}
+    private record DeviceKey(String graphId, String deviceName) {}
+    private record Sample(String projectId, String sequenceId, String graphId, String deviceName,
+                          String attributeName, long time, String value) {}
+    private static final class SampleState {
+        private long newestTime = Long.MIN_VALUE;
+        private Sample sample;
+        synchronized void accept(Sample value) {
+            if (value.time() > newestTime) { newestTime = value.time(); sample = value; }
+        }
+        synchronized Sample pending() { return sample; }
+        synchronized void complete(Sample sent) { if (sample == sent) sample = null; }
+    }
+}

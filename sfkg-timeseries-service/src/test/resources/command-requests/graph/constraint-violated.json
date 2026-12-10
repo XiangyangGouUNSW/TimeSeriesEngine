@@ -1,0 +1,13 @@
+{
+  "projectId": "project-ett-graph",
+  "checkTimeMs": "1796832000000",
+  "violatedConstraintIds": ["ett-graph-ot-upper"],
+  "sequenceIds": ["ETT_graph_OT"],
+  "transition": {
+    "ruleSetId": "ett-graph-rules",
+    "ruleInstanceId": "ett-graph-rule-instance",
+    "transitionId": "ett-graph-transition-1",
+    "incidentId": "ett-graph-incident-1",
+    "status": "VIOLATED"
+  }
+}

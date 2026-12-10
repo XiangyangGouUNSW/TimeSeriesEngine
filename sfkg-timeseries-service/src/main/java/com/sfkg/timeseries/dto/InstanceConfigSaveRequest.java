@@ -11,6 +11,9 @@ public class InstanceConfigSaveRequest {
     private String externalSequenceId;
     private String categoryId;
     private String deviceInstanceId;
+    private String deviceName;
+    private String attributeName;
+    private String graphId;
     private String dataSourceId;
     private String dataType;
     private String seriesKind;

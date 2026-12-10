@@ -34,6 +34,19 @@ timeseries:
     endpoint: ${TIMESERIES_DATA_INGEST_ENDPOINT:http://127.0.0.1:8006}
     timeout-millis: ${TIMESERIES_DATA_INGEST_TIMEOUT_MILLIS:1500}
   project-catalog-file: ${TIMESERIES_PROJECT_CATALOG_FILE:data/timeseries-projects.json}
+  graph-api:
+    enabled: ${TIMESERIES_GRAPH_API_ENABLED:false}
+    endpoint: ${TIMESERIES_GRAPH_API_ENDPOINT:http://127.0.0.1:8004/internal/v1}
+    bearer-token: ${TIMESERIES_GRAPH_API_TOKEN:}
+    scene-ids: ${TIMESERIES_GRAPH_API_SCENE_IDS:}
+    timeout-millis: ${TIMESERIES_GRAPH_API_TIMEOUT_MILLIS:5000}
+    update-interval-millis: ${TIMESERIES_GRAPH_UPDATE_INTERVAL_MILLIS:10000}
+    event-flush-millis: ${TIMESERIES_GRAPH_EVENT_FLUSH_MILLIS:1000}
+    event-batch-size: ${TIMESERIES_GRAPH_EVENT_BATCH_SIZE:100}
+    timeseries-type: timeseries
+    event-type: event
+    device-relation: has_timeseries
+    event-relation: involves_sequence
   auth:
     user-file: ${TIMESERIES_AUTH_USER_FILE:data/timeseries-users.json}
     bootstrap-username: ${TIMESERIES_AUTH_BOOTSTRAP_USERNAME:}

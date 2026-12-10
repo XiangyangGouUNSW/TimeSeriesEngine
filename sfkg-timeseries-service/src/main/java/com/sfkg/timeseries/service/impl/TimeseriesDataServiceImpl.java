@@ -5,6 +5,8 @@ import java.util.Map;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.stereotype.Service;
+import org.springframework.beans.factory.annotation.Autowired;
+import com.sfkg.timeseries.graph.DeviceGraphSyncService;
 
 import com.sfkg.timeseries.client.IngestBufferPool;
 import com.sfkg.timeseries.client.TimeseriesCoreGrpcClient;
@@ -31,6 +33,12 @@ public class TimeseriesDataServiceImpl implements TimeseriesDataService {
     private final IngestThroughputMonitor throughputMonitor;
     private final TimeseriesMemoryCache memoryCache;
     private final TimeseriesCacheManager cacheManager;
+    private DeviceGraphSyncService graphSync;
+
+    @Autowired
+    public void setGraphSync(DeviceGraphSyncService graphSync) {
+        this.graphSync = graphSync;
+    }
 
     public TimeseriesDataServiceImpl(
             TimeseriesCoreGrpcClient coreGrpcClient,
@@ -83,6 +91,7 @@ public class TimeseriesDataServiceImpl implements TimeseriesDataService {
         for (TimeseriesDataSaveRequest.IngestPointDTO point : request.getPoints()) {
             int partition = ingestBufferPool.partition(point.getProjectId(), point.getSequenceId());
             ingestBufferPool.offer(point, partition);
+            if (graphSync != null) graphSync.recordPoint(point);
         }
         throughputMonitor.recordReceived(pointCount);
 

@@ -9,12 +9,20 @@ import java.util.Objects;
 import java.util.stream.Collectors;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Repository;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.context.ApplicationEventPublisher;
 
 @Repository
 public class TimeseriesEventFileMapper implements TimeseriesEventMapper {
 
     private final LocalJsonTableStore<TimeseriesEvent> store;
     private final DataIngestPersistenceService dataIngestPersistenceService;
+    private ApplicationEventPublisher publisher;
+
+    @Autowired
+    public void setPublisher(ApplicationEventPublisher publisher) {
+        this.publisher = publisher;
+    }
 
     public TimeseriesEventFileMapper(
             @Value("${timeseries.local-store-dir:data}") String storeDir,
@@ -37,6 +45,7 @@ public class TimeseriesEventFileMapper implements TimeseriesEventMapper {
     @Override
     public void updateLocal(TimeseriesEvent entity) {
         store.upsert(item -> sameBusinessKey(entity, item), entity);
+        if (entity != null && publisher != null) publisher.publishEvent(entity);
     }
 
     @Override

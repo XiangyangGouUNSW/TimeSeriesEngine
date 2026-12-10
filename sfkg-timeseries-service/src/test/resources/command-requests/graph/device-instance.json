@@ -1,0 +1,12 @@
+{
+  "projectId": "project-ett-graph",
+  "sequenceId": "ETT_graph_OT",
+  "instanceName": "ETT transformer oil temperature graph demo",
+  "categoryId": "ett-graph-temperature",
+  "deviceName": "ETT_transformer_1",
+  "attributeName": "OT",
+  "graphId": "REPLACE_WITH_REAL_GRAPH_ID",
+  "dataType": "double",
+  "seriesKind": "CONTINUOUS",
+  "accessStatus": "ENABLE"
+}
