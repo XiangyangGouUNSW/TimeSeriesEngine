@@ -21,10 +21,13 @@ import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.UUID;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import org.springframework.stereotype.Component;
 
 @Component
 public class GraphApiClient {
+    private static final Logger LOG = LoggerFactory.getLogger(GraphApiClient.class);
     private static final String NS = "http://gbuilder.org/knowledge/";
     private static final TypeReference<Map<String, Object>> MAP = new TypeReference<>() {};
     private final GraphApiProperties properties;
@@ -37,6 +40,8 @@ public class GraphApiClient {
         this.json = json;
         this.retries = retries;
         this.http = HttpClient.newBuilder()
+                // 图谱平台（uvicorn/h11）不支持 h2c；Java HttpClient 默认尝试 HTTP/2 会收到 400 "Invalid HTTP request received."
+                .version(HttpClient.Version.HTTP_1_1)
                 .connectTimeout(Duration.ofMillis(Math.max(1, properties.getTimeoutMillis()))).build();
     }
 
@@ -44,21 +49,21 @@ public class GraphApiClient {
                          Map<String, Object> attributes) {}
 
     public void validateConfiguration() {
-        if (properties.getBearerToken() == null || properties.getBearerToken().isBlank()
-                || properties.getSceneIds() == null || !properties.getSceneIds().matches("[A-Za-z0-9_-]+(\\s*,\\s*[A-Za-z0-9_-]+)*")) {
-            throw new BusinessException("graph-api bearer-token and scene-ids are required");
+        // 图谱内部接口关闭鉴权时可以不配 bearer-token；仅保留 scene-ids 校验。
+        if (properties.getSceneIds() == null || !properties.getSceneIds().matches("[A-Za-z0-9_-]+(\\s*,\\s*[A-Za-z0-9_-]+)*")) {
+            throw new BusinessException("graph-api scene-ids are required");
         }
     }
 
     public Optional<Entity> findEntity(String graphId, String name) {
         // Query by exact literal and graph namespace; never infer an entity ID from its name.
-        String query = "PREFIX gb: <" + NS + ">\n"
-                + "SELECT ?entity ?name ?type ?description ?properties WHERE {\n"
-                + "?entity gb:has_name ?name ; gb:has_type ?type .\n"
+        // 图谱 queries/execute 只接受 SELECT 开头的只读查询，不能用 PREFIX，因此这里写全 IRI。
+        String query = "SELECT ?entity ?name ?type ?description ?properties WHERE {\n"
+                + "?entity <" + NS + "has_name> ?name ; <" + NS + "has_type> ?type .\n"
                 + "FILTER(?name = " + literal(name) + ")\n"
                 + "FILTER(STRSTARTS(STR(?entity), " + literal(NS + "graph/" + graphId + "/entity/") + "))\n"
-                + "OPTIONAL { ?entity gb:has_description ?description . }\n"
-                + "OPTIONAL { ?entity gb:properties_json ?properties . }\n} LIMIT 2";
+                + "OPTIONAL { ?entity <" + NS + "has_description> ?description . }\n"
+                + "OPTIONAL { ?entity <" + NS + "properties_json> ?properties . }\n} LIMIT 2";
         JsonNode result = call("POST", graphId, "/queries/execute",
                 Map.of("language", "sparql", "query", query, "operator", "timeseries-service"));
         if (!result.path("rows").isArray() || result.path("truncated").asBoolean(false)) {
@@ -129,13 +134,16 @@ public class GraphApiClient {
     private JsonNode call(String method, String graphId, String suffix, Object body) {
         validateConfiguration();
         String base = properties.getEndpoint().replaceAll("/+$", "");
-        HttpRequest request = HttpRequest.newBuilder(URI.create(base + "/graphs/" + encode(graphId) + suffix))
+        HttpRequest.Builder builder = HttpRequest.newBuilder(URI.create(base + "/graphs/" + encode(graphId) + suffix))
                 .timeout(Duration.ofMillis(Math.max(1, properties.getTimeoutMillis())))
                 .header("Content-Type", "application/json")
-                .header("Authorization", "Bearer " + properties.getBearerToken())
                 .header("X-Scene-Ids", properties.getSceneIds())
                 .header("X-Trace-Id", UUID.randomUUID().toString())
-                .method(method, HttpRequest.BodyPublishers.ofString(literal(body), StandardCharsets.UTF_8)).build();
+                .method(method, HttpRequest.BodyPublishers.ofString(literal(body), StandardCharsets.UTF_8));
+        if (properties.getBearerToken() != null && !properties.getBearerToken().isBlank()) {
+            builder.header("Authorization", "Bearer " + properties.getBearerToken());
+        }
+        HttpRequest request = builder.build();
         return retries.execute("GraphAPI", method + " " + suffix, () -> {
             HttpResponse<String> response;
             try { response = http.send(request, HttpResponse.BodyHandlers.ofString(StandardCharsets.UTF_8)); }
@@ -144,21 +152,32 @@ public class GraphApiClient {
                 throw new BusinessException("graph API request interrupted");
             }
             catch (IOException e) { throw new RetryableDownstreamException("graph API connection failed", e); }
+            JsonNode root = null;
+            try { root = json.readTree(response.body()); }
+            catch (IOException ignored) { /* non-JSON error body */ }
+            // 图谱平台在“RDF 已保存、TuGraph 增量同步失败”时返回 2000007；
+            // 此时写入已生效（平台可用“重新同步”恢复索引），不应让 S 端实例创建失败。
+            if (root != null && root.path("code").asInt(-1) == 2000007) {
+                String message = root.path("msg").asText("");
+                if (message.contains("RDF 修订已保存")) {
+                    LOG.warn("graph API saved RDF but TuGraph sync failed; continue: {}", message);
+                    return root.path("data");
+                }
+                throw new RetryableDownstreamException("graph API dependency unavailable: code=2000007");
+            }
             if (response.statusCode() >= 500 || response.statusCode() == 429) {
+                LOG.warn("graph API {} {} unavailable: HTTP {} body={}", method, suffix, response.statusCode(), response.body());
                 throw new RetryableDownstreamException("graph API unavailable: HTTP " + response.statusCode());
             }
             if (response.statusCode() >= 400) {
+                LOG.warn("graph API {} {} rejected: HTTP {} body={}", method, suffix, response.statusCode(), response.body());
                 throw new BusinessException("graph API rejected request: HTTP " + response.statusCode());
             }
-            JsonNode root;
-            try { root = json.readTree(response.body()); }
-            catch (IOException e) { throw new BusinessException("graph API returned invalid JSON"); }
-            if (root != null && root.path("code").asInt(-1) == 2000007) {
-                throw new RetryableDownstreamException("graph API dependency unavailable: code=2000007");
-            }
-            if (root == null) throw new BusinessException("graph API returned empty JSON");
+            if (root == null) throw new BusinessException("graph API returned invalid JSON");
             if (!root.has("code") || root.path("code").asInt(-1) != 0 || !root.has("data")
                     || root.path("data").isNull()) {
+                LOG.warn("graph API {} {} business failure: code={} msg={}", method, suffix,
+                        root.path("code").asText("missing"), root.path("msg").asText(""));
                 throw new BusinessException("graph API business failure: code=" + root.path("code").asText("missing"));
             }
             return root.path("data");

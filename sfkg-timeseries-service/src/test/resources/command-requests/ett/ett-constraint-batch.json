@@ -1,15 +1,16 @@
 {
   "projectId": "project-ett",
-  "orGroupId": "ett-ot-band",
+  "ruleSetId": "ett-category-rules",
   "constraints": [
     {
-      "constraintId": "ett-ot-below-10",
-      "constraintName": "OT below 10",
+      "constraintId": "ett-ot-category-band",
+      "constraintName": "OT band (category OT)",
       "variableMapping": {
-        "x": "ETTh1_OT"
+        "x": "OT"
       },
-      "constraintDescription": "OT in acceptable cold band",
-      "constraintExpression": "x < 10",
+      "constraintDescription": "类别级约束：保存时按类别展开为实例级约束（ETTh1 每类仅 1 实例，故生成 1 条）",
+      "constraintExpression": "x <= 10",
+      "lowerBound": 0.0,
       "upperBound": 10.0,
       "terms": [
         {
@@ -23,20 +24,21 @@
       "confirmStatus": "CONFIRMED"
     },
     {
-      "constraintId": "ett-ot-above-40",
-      "constraintName": "OT above 40",
+      "constraintId": "ett-hufl-category-band",
+      "constraintName": "HUFL band (category HUFL)",
       "variableMapping": {
-        "x": "ETTh1_OT"
+        "y": "HUFL"
       },
-      "constraintDescription": "OT in acceptable hot band",
-      "constraintExpression": "x > 40",
-      "lowerBound": 40.0,
+      "constraintDescription": "类别级约束：HUFL 落在 [-25, 25]",
+      "constraintExpression": "y <= 25",
+      "lowerBound": -25.0,
+      "upperBound": 25.0,
       "terms": [
         {
-          "variable": "x",
+          "variable": "y",
           "coefficient": 1.0,
           "sampleOffset": 0,
-          "aggregation": "SAMPLE"
+          "aggregation": "AVERAGE"
         }
       ],
       "effectiveStatus": "ENABLE",

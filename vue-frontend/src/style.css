@@ -133,6 +133,12 @@ textarea:focus {
   margin-left: 2px;
 }
 
+.field input[readonly] {
+  background: #f3f5f7;
+  color: #6b7280;
+  cursor: default;
+}
+
 .field small {
   display: block;
   margin-top: 3px;
@@ -233,7 +239,7 @@ tr.clickable {
   padding: 24px 0;
 }
 
-/* ── OR 组批量创建（约束页）── */
+/* ── 具名多规则批量创建（约束页）── */
 .or-batch-card {
   border: 1px solid var(--primary);
 }
@@ -459,30 +465,6 @@ tr.clickable {
 }
 
 /* ── 约束项 terms 编辑器 ── */
-.terms-editor .terms-level {
-  display: flex;
-  gap: 8px;
-  align-items: center;
-  margin-bottom: 8px;
-  flex-wrap: wrap;
-}
-
-.terms-editor .terms-level-label {
-  color: var(--muted);
-  font-size: 12px;
-}
-
-.terms-editor .terms-level button {
-  padding: 5px 12px;
-  font-size: 12.5px;
-}
-
-.terms-editor .terms-level button.active {
-  background: var(--primary);
-  border-color: var(--primary);
-  color: #fff;
-}
-
 .terms-editor .term-head {
   display: flex;
   gap: 6px;
@@ -505,12 +487,6 @@ tr.clickable {
 
 .terms-editor .t-var {
   flex: 1.2;
-}
-
-.terms-editor .t-type {
-  flex: 0.55;
-  min-width: 70px;
-  width: auto;
 }
 
 .terms-editor .t-seq {
@@ -541,14 +517,6 @@ tr.clickable {
   width: 100%;
   color: var(--primary);
   border-style: dashed;
-}
-
-.terms-editor .t-hint {
-  display: block;
-  margin-top: 6px;
-  color: #9aa5b1;
-  font-size: 11px;
-  line-height: 1.6;
 }
 
 /* ── 派生序列：线性组合逐行编辑 ── */
@@ -717,68 +685,6 @@ tr.clickable {
 .project-error {
   color: var(--fail);
   font-size: 12px;
-}
-
-.group-section {
-  margin-bottom: 18px;
-}
-
-.group-title {
-  margin: 8px 0 6px;
-  font-size: 14px;
-  font-weight: 600;
-  color: #333;
-}
-
-/* 配置写入期间覆盖整个页面，避免重复提交或切换项目。 */
-.configuration-lock {
-  position: fixed;
-  inset: 0;
-  z-index: 2000;
-  display: grid;
-  place-items: center;
-  padding: 24px;
-  background: rgba(15, 23, 42, 0.28);
-  cursor: wait;
-}
-
-.configuration-lock-panel {
-  display: flex;
-  align-items: center;
-  gap: 14px;
-  width: min(360px, 100%);
-  padding: 18px 20px;
-  border: 1px solid var(--border);
-  border-radius: 8px;
-  background: #fff;
-  box-shadow: 0 16px 38px rgba(15, 23, 42, 0.2);
-}
-
-.configuration-lock-panel strong {
-  display: block;
-  font-size: 15px;
-}
-
-.configuration-lock-panel p {
-  margin: 4px 0 0;
-  color: var(--muted);
-  font-size: 13px;
-}
-
-.configuration-spinner {
-  width: 26px;
-  height: 26px;
-  flex: 0 0 26px;
-  border: 3px solid #dbe6fa;
-  border-top-color: var(--primary);
-  border-radius: 50%;
-  animation: configuration-spin 0.8s linear infinite;
-}
-
-@keyframes configuration-spin {
-  to {
-    transform: rotate(360deg);
-  }
 }
 
 @media (max-width: 720px) {

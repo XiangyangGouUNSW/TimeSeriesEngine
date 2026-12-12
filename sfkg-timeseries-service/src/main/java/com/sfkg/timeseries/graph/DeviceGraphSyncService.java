@@ -82,7 +82,12 @@ public class DeviceGraphSyncService {
             GraphApiClient.Entity sequence = client.findEntity(instance.getGraphId(), name).orElseGet(() ->
                     client.createEntity(instance.getGraphId(), name, properties.getTimeseriesType(), metadata));
             requireOwnership(sequence, properties.getTimeseriesType(), instance.getProjectId(), "sequenceId", instance.getSequenceId());
-            client.updateAttributes(instance.getGraphId(), sequence, metadata);
+            // 属性已一致时跳过 PUT：图谱写接口单次约 1~1.5s，避免每次绑定多付一次延迟。
+            boolean metadataChanged = metadata.entrySet().stream()
+                    .anyMatch(entry -> !Objects.equals(entry.getValue(), sequence.attributes().get(entry.getKey())));
+            if (metadataChanged) {
+                client.updateAttributes(instance.getGraphId(), sequence, metadata);
+            }
             // Do not reset an already populated device attribute when editing an instance.
             if (!device.attributes().containsKey(instance.getAttributeName())) {
                 client.updateAttributes(instance.getGraphId(), device, Map.of(instance.getAttributeName(), ""));
@@ -90,7 +95,6 @@ public class DeviceGraphSyncService {
             client.link(instance.getGraphId(), List.of(GraphApiClient.relation(
                     device.id(), sequence.id(), properties.getDeviceRelation())));
             instance.setDeviceInstanceId(device.id());
-            instance.setDeviceInstanceName(instance.getDeviceName());
             instance.setTimeseriesNodeId(sequence.id());
             LOG.info("Graph instance binding success: project={} sequence={} graph={}",
                     instance.getProjectId(), instance.getSequenceId(), instance.getGraphId());
@@ -141,7 +145,11 @@ public class DeviceGraphSyncService {
 
     @EventListener
     public void onEvent(TimeseriesEvent event) {
-        if (properties.isEnabled() && "CONSTRAINT_CHECK".equals(event.getEventSource())) outbox.enqueue(event);
+        // 所有来源的事件都投影到图谱，不再只限于约束检查事件。
+        if (properties.isEnabled() && event != null
+                && present(event.getProjectId()) && present(event.getEventId())) {
+            outbox.enqueue(event);
+        }
     }
 
     @Scheduled(fixedDelayString = "${timeseries.graph-api.event-flush-millis:1000}",
@@ -168,22 +176,33 @@ public class DeviceGraphSyncService {
             }
         }
         Map<String, Object> attributes = new LinkedHashMap<>();
-        attributes.put("projectId", event.getProjectId());
-        attributes.put("eventId", event.getEventId());
-        attributes.put("eventSource", event.getEventSource());
+        attributes.put("projectId", Objects.toString(event.getProjectId(), ""));
+        attributes.put("eventId", Objects.toString(event.getEventId(), ""));
         attributes.put("eventName", Objects.toString(event.getEventName(), ""));
+        attributes.put("eventType", Objects.toString(event.getEventType(), ""));
+        attributes.put("eventSource", Objects.toString(event.getEventSource(), ""));
         attributes.put("eventDescription", Objects.toString(event.getEventDescription(), ""));
         attributes.put("eventLevel", Objects.toString(event.getEventLevel(), ""));
+        attributes.put("taskId", Objects.toString(event.getTaskId(), ""));
+        attributes.put("confirmStatus", Objects.toString(event.getConfirmStatus(), ""));
+        attributes.put("handleStatus", Objects.toString(event.getHandleStatus(), ""));
         attributes.put("ruleSetId", Objects.toString(event.getRuleSetId(), ""));
         attributes.put("ruleInstanceId", Objects.toString(event.getRuleInstanceId(), ""));
+        attributes.put("diagnosisResult", Objects.toString(event.getDiagnosisResult(), ""));
+        attributes.put("diagnosisBasis", Objects.toString(event.getDiagnosisBasis(), ""));
+        attributes.put("disposalResult", Objects.toString(event.getDisposalResult(), ""));
+        attributes.put("createTime", Objects.toString(event.getCreateTime(), ""));
+        attributes.put("updateTime", Objects.toString(event.getUpdateTime(), ""));
+        attributes.put("createUser", Objects.toString(event.getCreateUser(), ""));
+        attributes.put("updateUser", Objects.toString(event.getUpdateUser(), ""));
         try {
             attributes.put("relatedRules", json.writeValueAsString(event.getRelatedRules() == null ? List.of() : event.getRelatedRules()));
             attributes.put("relatedSequences", json.writeValueAsString(event.getRelatedSequences() == null ? List.of() : event.getRelatedSequences()));
         } catch (JsonProcessingException e) {
             throw new BusinessException("cannot serialize graph event references");
         }
-        attributes.put("eventTime", String.valueOf(event.getEventTime()));
-        attributes.put("status", event.getRecoveredAt() == null ? "VIOLATED" : "RECOVERED");
+        attributes.put("eventTime", Objects.toString(event.getEventTime(), ""));
+        attributes.put("status", graphEventStatus(event));
         if (event.getRecoveredAt() != null) attributes.put("recoveredAt", event.getRecoveredAt().toString());
         String name = "event_" + event.getProjectId() + "_" + event.getEventId();
         if (name.length() > 500) name = "event_" + UUID.nameUUIDFromBytes(name.getBytes(StandardCharsets.UTF_8));
@@ -216,6 +235,16 @@ public class DeviceGraphSyncService {
 
     public static boolean hasBinding(TimeseriesInstanceConfig instance) {
         return present(instance.getGraphId()) && present(instance.getDeviceName()) && present(instance.getAttributeName());
+    }
+
+    /**
+     * 约束事件沿用 VIOLATED/RECOVERED；其他来源事件用处置状态作为 status。
+     */
+    private static String graphEventStatus(TimeseriesEvent event) {
+        if (event.getRecoveredAt() != null) return "RECOVERED";
+        if ("CONSTRAINT_CHECK".equals(event.getEventSource())) return "VIOLATED";
+        String handleStatus = event.getHandleStatus();
+        return handleStatus == null || handleStatus.isBlank() ? "UNHANDLED" : handleStatus;
     }
 
     private static String nodeName(TimeseriesInstanceConfig instance) {

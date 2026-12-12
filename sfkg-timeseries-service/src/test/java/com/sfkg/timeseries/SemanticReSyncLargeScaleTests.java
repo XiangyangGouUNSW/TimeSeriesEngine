@@ -78,7 +78,8 @@ class SemanticReSyncLargeScaleTests {
                 mock(TimeseriesCategoryMapper.class),
                 mock(TimeseriesConstraintMapper.class),
                 mock(TimeseriesRelationMapper.class),
-                cache, cacheManager, coreClient, anomalyClient, forecastClient, contextResolver);
+                cache, cacheManager, coreClient, anomalyClient, forecastClient,
+                expansionResolver, contextResolver);
     }
 
     // ── 1. 新增约束 → 显式引用与自动发现的任务都重推 P端 ──────────────

@@ -4,7 +4,11 @@ The batch endpoint is `POST /api/timeseries/semantic/constraints/batch`. It crea
 
 ## Named combination payload
 
-Use top-level `ruleSetId` to name one logical boolean rule. Use a different value for each independent rule. `ruleInstanceId` is optional and separates instances of the same rule set (for example, one rule applied to different lines). A non-empty `ruleInstanceId` requires `ruleSetId`.
+Use top-level `ruleSetId` to name one logical boolean rule. Use a different value for each independent rule. Service derives `ruleInstanceId` automatically from each member's device (one rule instance per device), so callers never supply it.
+
+When a member maps to a category with instances on several devices, Service expands it per device.
+This is what happens for "one rule over all devices of a category": submit the category mapping and
+Service materializes instance-level constraints for each device at save time.
 
 Each item in `constraints` retains the usual constraint fields (`constraintId`, `constraintName`, `variableMapping`, `constraintExpression`, bounds, and `terms`) and may set `orGroupId`:
 
@@ -18,7 +22,6 @@ Example `(A OR B) AND C`:
 {
   "projectId": "project-1",
   "ruleSetId": "temperature-rule",
-  "ruleInstanceId": "line-1",
   "constraints": [
     {
       "constraintId": "A",
@@ -55,11 +58,16 @@ Encode `(D OR E) AND F` as another batch with a different `ruleSetId`. Do not pu
 ## Validation and compatibility
 
 - `projectId` is required and validated; `constraints` must contain at least one non-null member.
-- In named mode (`ruleSetId` set), each member's `orGroupId` is preserved. In legacy batch mode, omit `ruleSetId` and provide a top-level `orGroupId`; that ID is assigned to every member, preserving the old single-OR-group behavior.
-- `ruleInstanceId` without `ruleSetId` is rejected.
-- Each member needs a non-empty expression, a non-empty `terms` list, valid variable mappings, and exactly matching `terms[].variable` and `variableMapping` keys. Constraint IDs and names must be unique within the batch and not conflict with saved constraints.
+- Batch creation is **named-only**: top-level `ruleSetId` is required and each member keeps its own
+  `orGroupId` (the legacy top-level `orGroupId` mode has been removed).
+- Each member needs a non-empty expression, a non-empty `terms` list and valid variable mappings.
+  Constraint IDs must be unique within the batch (after category materialization) and not conflict
+  with saved constraints.
 - `orGroupId` accepts letters, digits, `_`, `-`, and `.`.
-- A named combination member must expand to exactly one sequence mapping. Category-driven expansion to multiple sequences is currently unsupported for named combinations; submit concrete sequence mappings.
+- Members may map to a concrete `sequenceId` **or a category**. Category mappings are materialized
+  at save time: Service writes one instance-level constraint per device (`constraintId` gets a
+  `_<sequence>` suffix, `ruleInstanceId` is set to the device id) while `orGroupId` is kept as submitted.
+  The whole batch is persisted and sent to Core in a single `SyncConstraints` call.
 - A missing lower or upper bound may be supplied at the Service API. When synchronizing to Core, Service currently fills the missing side with a finite extreme value for the wire rule; this adapter value is not written back to the stored constraint.
 
 Single-constraint `POST /api/timeseries/semantic/constraints` remains available and does not require the new identity fields.

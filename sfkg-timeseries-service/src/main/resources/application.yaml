@@ -56,7 +56,7 @@ timeseries:
     auth-api-timeout-millis: ${TIMESERIES_AUTH_API_TIMEOUT_MILLIS:5000}
     role-permission-file: ${TIMESERIES_AUTH_ROLE_PERMISSION_FILE:classpath:role-permission-mappings.json}
   grpc:
-    core-enabled: ${TIMESERIES_CORE_GRPC_ENABLED:false}
+    core-enabled: ${TIMESERIES_CORE_GRPC_ENABLED:true}
     analysis-enabled: ${TIMESERIES_ANALYSIS_GRPC_ENABLED:false}
     server-port: ${TIMESERIES_GRPC_SERVER_PORT:9105}
     analysis-receiver-port: ${TIMESERIES_GRPC_ANALYSIS_RECEIVER_PORT:9106}

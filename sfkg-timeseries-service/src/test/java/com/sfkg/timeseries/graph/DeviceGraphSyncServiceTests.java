@@ -167,6 +167,43 @@ class DeviceGraphSyncServiceTests {
     }
 
     @Test
+    void projectsNonConstraintEventsWithFullAttributesAndSequenceLink() {
+        cache.putInstanceConfig(instance("p1", "s1", "temperature"));
+        TimeseriesEvent anomaly = new TimeseriesEvent();
+        anomaly.setProjectId("p1");
+        anomaly.setEventId("anomaly-1");
+        anomaly.setEventName("model anomaly on s1");
+        anomaly.setEventType("ANOMALY");
+        anomaly.setEventSource("ANOMALY_SOURCE_MODEL_ANOMALY_DETECTION");
+        anomaly.setEventLevel("HIGH");
+        anomaly.setTaskId("task-1");
+        anomaly.setConfirmStatus("PENDING");
+        anomaly.setHandleStatus("UNHANDLED");
+        anomaly.setRelatedSequences(List.of("s1"));
+        anomaly.setEventTime(LocalDateTime.of(2026, 12, 10, 0, 0));
+        when(client.findEntity("g1", "event_p1_anomaly-1")).thenReturn(Optional.empty());
+        when(client.createEntity(eq("g1"), eq("event_p1_anomaly-1"), eq("event"), anyMap())).thenReturn(
+                new GraphApiClient.Entity("ev-anomaly", "event_p1_anomaly-1", "event", "",
+                        Map.of("projectId", "p1", "eventId", "anomaly-1")));
+
+        service.onEvent(anomaly);
+        assertEquals(1, outbox.pending(10).size());
+        service.flushEvents();
+
+        assertTrue(outbox.pending(10).isEmpty());
+        ArgumentCaptor<Map<String, Object>> attrs = ArgumentCaptor.forClass(Map.class);
+        verify(client).updateAttributes(eq("g1"), any(), attrs.capture());
+        Map<String, Object> captured = attrs.getValue();
+        assertEquals("ANOMALY", captured.get("eventType"));
+        assertEquals("ANOMALY_SOURCE_MODEL_ANOMALY_DETECTION", captured.get("eventSource"));
+        assertEquals("task-1", captured.get("taskId"));
+        assertEquals("PENDING", captured.get("confirmStatus"));
+        assertEquals("UNHANDLED", captured.get("handleStatus"));
+        assertEquals("UNHANDLED", captured.get("status"));
+        verify(client).link("g1", List.of(GraphApiClient.relation("ev-anomaly", "ts-s1", "involves_sequence")));
+    }
+
+    @Test
     void disabledIntegrationAndLegacyConfigDoNotSendRequests() {
         properties.setEnabled(false);
         service.bindInstance(new TimeseriesInstanceConfig(), null);

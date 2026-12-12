@@ -137,7 +137,6 @@ public class TimeseriesInstanceServiceImpl implements TimeseriesInstanceService 
             e.setSequenceId(sequenceId);
             e.setProjectId(request != null ? request.getProjectId() : (existing != null ? existing.getProjectId() : null));
             e.setCategoryName(resolveCategoryName(e.getProjectId(), e.getCategoryId()));
-            e.setDeviceInstanceName(resolveDeviceInstanceName(e.getDeviceInstanceId()));
             // audit fields
             LocalDateTime now = LocalDateTime.now();
             if (existing == null) {
@@ -257,10 +256,6 @@ public class TimeseriesInstanceServiceImpl implements TimeseriesInstanceService 
         return memoryCache.getCategory(projectId, categoryId)
                 .map(TimeseriesCategory::getCategoryName)
                 .orElse(null);
-    }
-
-    private String resolveDeviceInstanceName(String deviceInstanceId) {
-        return deviceInstanceId == null ? null : "device-" + deviceInstanceId;
     }
 
     private void requireExistingInstance(InstanceConfigSaveRequest request) {

@@ -1,0 +1,69 @@
+{
+  "projectId": "project-ett",
+  "ruleSetId": "ett-ot-band",
+  "constraints": [
+    {
+      "constraintId": "named-ot-lt10",
+      "constraintName": "OT below 10",
+      "variableMapping": {
+        "x": "ETTh1_OT"
+      },
+      "constraintDescription": "(A OR B) AND C 中的 A：OT 低于 10",
+      "constraintExpression": "x < 10",
+      "upperBound": 10.0,
+      "terms": [
+        {
+          "variable": "x",
+          "coefficient": 1.0,
+          "sampleOffset": 0,
+          "aggregation": "SAMPLE"
+        }
+      ],
+      "orGroupId": "band",
+      "effectiveStatus": "ENABLE",
+      "confirmStatus": "CONFIRMED"
+    },
+    {
+      "constraintId": "named-ot-gt40",
+      "constraintName": "OT above 40",
+      "variableMapping": {
+        "x": "ETTh1_OT"
+      },
+      "constraintDescription": "(A OR B) AND C 中的 B：OT 高于 40（与 A 同 orGroupId，组内 OR）",
+      "constraintExpression": "x > 40",
+      "lowerBound": 40.0,
+      "terms": [
+        {
+          "variable": "x",
+          "coefficient": 1.0,
+          "sampleOffset": 0,
+          "aggregation": "SAMPLE"
+        }
+      ],
+      "orGroupId": "band",
+      "effectiveStatus": "ENABLE",
+      "confirmStatus": "CONFIRMED"
+    },
+    {
+      "constraintId": "named-hufl-band",
+      "constraintName": "HUFL within band",
+      "variableMapping": {
+        "y": "ETTh1_HUFL"
+      },
+      "constraintDescription": "(A OR B) AND C 中的 C：无 orGroupId，独立 AND 子句",
+      "constraintExpression": "y <= 30",
+      "lowerBound": -1.0,
+      "upperBound": 30.0,
+      "terms": [
+        {
+          "variable": "y",
+          "coefficient": 1.0,
+          "sampleOffset": 0,
+          "aggregation": "AVERAGE"
+        }
+      ],
+      "effectiveStatus": "ENABLE",
+      "confirmStatus": "CONFIRMED"
+    }
+  ]
+}

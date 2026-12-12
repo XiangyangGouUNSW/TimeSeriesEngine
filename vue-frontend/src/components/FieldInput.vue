@@ -1,4 +1,5 @@
 <script setup>
+import { ref } from 'vue'
 import RefInput from './RefInput.vue'
 import TermsEditor from './TermsEditor.vue'
 
@@ -10,6 +11,9 @@ const props = defineProps({
 })
 const emit = defineEmits(['update:modelValue'])
 
+// terms 的映射目标级别（实例级 / 类别级），由当前表单统一控制
+const termLevel = ref('sequence')
+
 const jsonPlaceholder = 'JSON 对象，例如 {"a": 1}'
 
 function onInput(e) {
@@ -18,7 +22,7 @@ function onInput(e) {
 </script>
 
 <template>
-  <div class="field" :class="{ full: field.full }">
+  <div v-if="!field.hidden" class="field" :class="{ full: field.full }">
     <label>{{ field.label }}<span v-if="field.unit" class="unit">（{{ field.unit }}）</span><span v-if="field.required" class="req">*</span></label>
 
     <select
@@ -41,19 +45,29 @@ function onInput(e) {
       @update:model-value="(v) => $emit('update:modelValue', v)"
     />
 
-    <TermsEditor
-      v-else-if="field.type === 'terms'"
-      :options="options"
-      :category-options="categoryOptions"
-      :model-value="modelValue"
-      @update:model-value="(v) => $emit('update:modelValue', v)"
-    />
+    <div v-else-if="field.type === 'terms'">
+      <div class="terms-level-inline" style="display: flex; gap: 8px; align-items: center; margin-bottom: 8px">
+        <span style="color: #9aa5b1; font-size: 12px">约束级别</span>
+        <select v-model="termLevel" style="width: auto">
+          <option value="sequence">实例级</option>
+          <option value="category">类别级</option>
+        </select>
+      </div>
+      <TermsEditor
+        :options="options"
+        :category-options="categoryOptions"
+        :level="termLevel"
+        :model-value="modelValue"
+        @update:model-value="(v) => $emit('update:modelValue', v)"
+      />
+    </div>
 
     <input
       v-else-if="field.type === 'number'"
       type="number"
       :value="modelValue"
       :placeholder="field.placeholder"
+      :readonly="field.readonly"
       @input="onInput"
     />
 
@@ -77,6 +91,7 @@ function onInput(e) {
       :value="modelValue"
       rows="3"
       :placeholder="field.placeholder"
+      :readonly="field.readonly"
       @input="onInput"
     ></textarea>
 
@@ -85,6 +100,7 @@ function onInput(e) {
       type="text"
       :value="modelValue"
       :placeholder="field.placeholder"
+      :readonly="field.readonly"
       @input="onInput"
     />
 

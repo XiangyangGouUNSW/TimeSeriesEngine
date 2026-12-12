@@ -23,25 +23,6 @@ const props = defineProps({
 
 const base = computed(() => props.config.base)
 
-// 分组展示：config.groupBy = { key, labels } 时按该字段拆成多个分组（事件按来源分开）
-const grouped = computed(() => {
-  const gb = props.config.groupBy
-  if (!gb) return null
-  const key = typeof gb === 'string' ? gb : gb.key
-  const labels = (gb && typeof gb === 'object' && gb.labels) || {}
-  const map = new Map()
-  for (const row of rows.value) {
-    const k = (row[key] ?? '') || 'unknown'
-    if (!map.has(k)) map.set(k, [])
-    map.get(k).push(row)
-  }
-  return Array.from(map.entries()).map(([k, items]) => ({
-    key: k,
-    label: labels[k] || k,
-    items,
-  }))
-})
-
 const form = reactive({})
 const query = reactive({})
 const statusForm = reactive({})
@@ -54,6 +35,53 @@ const jsonText = ref('')
 const editing = ref(false)
 const detailModalVisible = ref(false)
 const detailData = ref(null)
+const drillRule = ref('') // 聚合视图下钻的规则组
+
+// 列表聚合：config.aggregateBy 指定聚合键时，先按规则组汇总，点行后下钻到成员约束
+const displayRows = computed(() => {
+  const by = props.config.aggregateBy
+  if (!by) return rows.value
+  if (drillRule.value) {
+    return rows.value.filter((row) => (row[by] || '') === drillRule.value)
+  }
+  const groups = new Map()
+  for (const row of rows.value) {
+    const key = row[by] && String(row[by]).trim() ? row[by] : '__ungrouped__'
+    if (!groups.has(key)) groups.set(key, [])
+    groups.get(key).push(row)
+  }
+  return Array.from(groups.entries()).map(([key, items]) => ({
+    __groupKey: key,
+    [by]: key === '__ungrouped__' ? '(未分组)' : key,
+    projectId: items[0]?.projectId || '',
+    memberCount: items.length,
+    instanceCount: new Set(items.map((item) => item.ruleInstanceId).filter(Boolean)).size,
+    constraints: items.map((item) => item.constraintId).join(', '),
+    effectiveStatus: items.every((item) => item.effectiveStatus === 'ENABLE')
+      ? 'ENABLE'
+      : items.every((item) => item.effectiveStatus === 'DISABLE')
+        ? 'DISABLE'
+        : 'MIXED',
+  }))
+})
+
+const activeColumns = computed(() =>
+  drillRule.value ? props.config.memberColumns || props.config.columns : props.config.columns,
+)
+
+function rowClick(row) {
+  if (props.config.aggregateBy && !drillRule.value) {
+    drillRule.value = row.__groupKey
+    editing.value = false
+    return
+  }
+  fillFromRow(row)
+}
+
+function backToRules() {
+  drillRule.value = ''
+  editing.value = false
+}
 
 // 初始化默认值
 function initFormDefaults() {
@@ -367,6 +395,7 @@ function detailRows() {
 }
 
 function fillFromRow(row) {
+  if (props.config.hideForm) return
   for (const k of Object.keys(form)) delete form[k]
   for (const f of props.config.fields || []) {
     const v = row[f.name]
@@ -426,6 +455,8 @@ watch(
     }
     if (props.config.statusUpdate) statusForm.projectId = projectId
     rows.value = []
+    drillRule.value = ''
+    editing.value = false
     loadAll()
     loadRefOptions()
   },
@@ -440,7 +471,7 @@ function cellText(row, col) {
   return v
 }
 
-// OR 组批量创建完成后刷新列表与下拉选项
+// 具名多规则批量创建完成后刷新列表与下拉选项
 async function onBatchCreated() {
   await loadAll()
   loadRefOptions()
@@ -472,15 +503,15 @@ async function onBatchCreated() {
 
     <!-- 表单模式 -->
     <template v-else>
-      <!-- 约束页专用：OR 组批量创建（一次提交多条，统一同步 Core） -->
+      <!-- 约束页专用：具名多规则批量创建（一次提交多条，统一同步 Core） -->
       <ConstraintOrGroupForm
-        v-if="config.batchOr"
+        v-if="config.batchNamed"
         :instance-options="refOptions.instance || []"
         :category-options="refOptions.category || []"
         @created="onBatchCreated"
       />
 
-      <div class="card">
+      <div v-if="!config.hideForm && (!config.editOnly || editing)" class="card">
         <h3>{{ editing ? '编辑' : '新增' }} {{ config.title }}</h3>
         <div class="grid">
           <FieldInput
@@ -493,12 +524,12 @@ async function onBatchCreated() {
           />
         </div>
         <div class="actions">
-          <button class="primary" :disabled="loading" @click="create">创建 (POST)</button>
+          <button v-if="!config.editOnly" class="primary" :disabled="loading" @click="create">创建 (POST)</button>
           <button :disabled="loading" @click="update">更新 (PUT)</button>
           <button :disabled="loading" @click="clearForm">清空表单</button>
           <button :disabled="loading" @click="loadRefOptions">刷新下拉选项</button>
         </div>
-        <small style="color: #9aa5b1">点击表格行可将该记录填入表单进行更新</small>
+        <small v-if="!config.editOnly" style="color: #9aa5b1">点击表格行可将该记录填入表单进行更新</small>
       </div>
 
       <div v-if="config.statusUpdate" class="card">
@@ -547,49 +578,29 @@ async function onBatchCreated() {
       </div>
 
       <div class="card">
-        <h3>列表（共 {{ rows.length }} 条）</h3>
-        <div v-if="!rows.length" class="empty">暂无数据</div>
-        <template v-else-if="grouped">
-          <div v-for="g in grouped" :key="g.key" class="group-section">
-            <h4 class="group-title">{{ g.label }}（{{ g.items.length }} 条）</h4>
-            <table>
-              <thead>
-                <tr>
-                  <th v-for="c in config.columns" :key="c.key">{{ c.label }}</th>
-                  <th v-if="config.detailGet" style="width: 60px">操作</th>
-                </tr>
-              </thead>
-              <tbody>
-                <tr
-                  v-for="(row, i) in g.items"
-                  :key="i"
-                  :class="{ clickable: config.fields.length }"
-                  @click="fillFromRow(row)"
-                >
-                  <td v-for="c in config.columns" :key="c.key">{{ cellText(row, c) }}</td>
-                  <td v-if="config.detailGet" @click.stop>
-                    <button @click="showDetail(row)">详情</button>
-                  </td>
-                </tr>
-              </tbody>
-            </table>
-          </div>
-        </template>
+        <h3>
+          列表（共 {{ displayRows.length }} 条{{ config.aggregateBy ? (drillRule ? '约束' : '规则') : '' }}）
+        </h3>
+        <div v-if="drillRule" class="actions" style="margin-bottom: 8px; align-items: center">
+          <button @click="backToRules">← 返回规则列表</button>
+          <span style="color: #9aa5b1; font-size: 12px">规则组：{{ drillRule }}（{{ displayRows.length }} 条约束）</span>
+        </div>
+        <div v-if="!displayRows.length" class="empty">暂无数据</div>
         <table v-else>
           <thead>
             <tr>
-              <th v-for="c in config.columns" :key="c.key">{{ c.label }}</th>
+              <th v-for="c in activeColumns" :key="c.key">{{ c.label }}</th>
               <th v-if="config.detailGet" style="width: 60px">操作</th>
             </tr>
           </thead>
           <tbody>
             <tr
-              v-for="(row, i) in rows"
+              v-for="(row, i) in displayRows"
               :key="i"
-              :class="{ clickable: config.fields.length }"
-              @click="fillFromRow(row)"
+              :class="{ clickable: !config.hideForm && config.fields.length }"
+              @click="rowClick(row)"
             >
-              <td v-for="c in config.columns" :key="c.key">{{ cellText(row, c) }}</td>
+              <td v-for="c in activeColumns" :key="c.key">{{ cellText(row, c) }}</td>
               <td v-if="config.detailGet" @click.stop>
                 <button @click="showDetail(row)">详情</button>
               </td>

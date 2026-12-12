@@ -76,6 +76,30 @@ class GraphApiClientTests {
     }
 
     @Test
+    void omitsAuthorizationHeaderWhenServiceAuthIsDisabled() throws Exception {
+        response.set(json.writeValueAsString(Map.of("code", 0, "data", Map.of("truncated", false, "rows", List.of()))));
+        GraphApiProperties p = new GraphApiProperties();
+        p.setEndpoint("http://127.0.0.1:" + server.getAddress().getPort() + "/internal/v1");
+        p.setSceneIds("scene-a");
+        RetryPolicyProperties retry = new RetryPolicyProperties();
+        retry.setBackoffSeconds(List.of());
+        GraphApiClient noAuth = new GraphApiClient(p, json, new GrpcRetryExecutor(retry));
+        assertTrue(noAuth.findEntity("g1", "pump").isEmpty());
+        assertNull(auth.get());
+        assertEquals("scene-a", scene.get());
+    }
+
+    @Test
+    void toleratesTuGraphSyncFailureAfterRdfRevisionIsSaved() {
+        response.set("{\"code\":2000007,\"msg\":\"RDF 修订已保存，但 TuGraph 增量同步失败，可使用‘重新同步’恢复\",\"data\":null}");
+        assertDoesNotThrow(() -> client.updateAttributes("g1",
+                new GraphApiClient.Entity("device-id", "pump", "Equipment", "", Map.of("ratedPower", "500kW")),
+                Map.of("OT", "")));
+        response.set("{\"code\":2000007,\"msg\":\"TuGraph unavailable\",\"data\":null}");
+        assertThrows(DownstreamUnavailableException.class, () -> client.findEntity("g1", "pump"));
+    }
+
+    @Test
     void http200WithBusinessFailureIsNotSuccess() {
         response.set("{\"code\":2000004,\"msg\":\"wrong state\",\"data\":null}");
         assertThrows(BusinessException.class, () -> client.findEntity("g1", "pump"));

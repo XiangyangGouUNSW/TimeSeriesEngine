@@ -133,7 +133,7 @@ class SemanticDualSyncLargeScaleTests {
                 mock(TimeseriesConstraintMapper.class),
                 mock(TimeseriesRelationMapper.class),
                 cache, mock(TimeseriesCacheManager.class),
-                coreClient, anomalyClient, forecastClient, contextResolver);
+                coreClient, anomalyClient, forecastClient, expansionResolver, contextResolver);
     }
 
     @AfterEach

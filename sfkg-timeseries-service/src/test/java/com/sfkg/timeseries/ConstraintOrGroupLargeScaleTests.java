@@ -34,6 +34,7 @@ import com.sfkg.timeseries.config.GrpcClientProperties;
 import com.sfkg.timeseries.dto.ConstraintBatchSaveRequest;
 import com.sfkg.timeseries.dto.ConstraintSaveRequest;
 import com.sfkg.timeseries.entity.TimeseriesCategory;
+import com.sfkg.timeseries.entity.TimeseriesConstraint;
 import com.sfkg.timeseries.entity.TimeseriesInstanceConfig;
 import com.sfkg.timeseries.grpc.ConstraintAggregation;
 import com.sfkg.timeseries.grpc.ConstraintRule;
@@ -58,11 +59,10 @@ import io.grpc.inprocess.InProcessServerBuilder;
 import io.grpc.stub.StreamObserver;
 
 /**
- * OR 组批量创建大规模验证：
+ * 具名多规则批量创建验证：
  * <ul>
- *   <li>批量接口一次创建大量约束，且每批只发一次 Core syncConstraints（组原子送达）；</li>
- *   <li>类别级展开时 or_group_id 追加序列后缀：同设备成员共享后缀组 ID（组内 OR），
- *       不同设备组 ID 不同（组间独立），不再丢弃组 ID；</li>
+ *   <li>类别映射在保存时物化为每设备一条实例级约束，整批只发一次 Core syncConstraints；</li>
+ *   <li>物化时 ruleInstanceId 按设备隔离，同 orGroupId 跨设备不合并；</li>
  *   <li>聚合方式（AVERAGE/MAXIMUM/MINIMUM/SAMPLE）透传为 proto 枚举；</li>
  *   <li>普通单条约束的 or_group_id 为空；</li>
  *   <li>批量校验失败时整批不落库、不发出任何 Core 请求。</li>
@@ -113,7 +113,7 @@ class ConstraintOrGroupLargeScaleTests {
                 mock(TimeseriesConstraintMapper.class),
                 mock(TimeseriesRelationMapper.class),
                 cache, mock(TimeseriesCacheManager.class),
-                coreClient, anomalyClient, forecastClient, contextResolver);
+                coreClient, anomalyClient, forecastClient, expansionResolver, contextResolver);
     }
 
     @AfterEach
@@ -122,104 +122,86 @@ class ConstraintOrGroupLargeScaleTests {
         if (channelRegistry != null) channelRegistry.shutdown();
     }
 
-    // ── 1. 大规模批量：20 组 × 8 成员，类别级展开到 3 设备 ──
+    // ── 1. 具名批量 + 类别映射：保存时物化为每设备一条实例级约束 ──
 
     @Test
-    void largeScaleBatchCreatesAllMembersAndSendsOneAtomicCoreRequestPerGroup() {
+    void namedBatchMaterializesCategoryMembersPerDevice() {
         int deviceCount = 3;
         buildWorld(P1, deviceCount, List.of("OT"));
 
-        int groupCount = 20;
-        int membersPerGroup = 8;
+        ConstraintBatchSaveRequest batch = new ConstraintBatchSaveRequest();
+        batch.setProjectId(P1);
+        batch.setRuleSetId("temperature-check");
+        ConstraintSaveRequest member = memberRequest("band-low", "x < 10", null, 10.0, "SAMPLE");
+        member.setOrGroupId("band");
+        batch.setConstraints(List.of(member));
 
-        for (int g = 0; g < groupCount; g++) {
-            ConstraintBatchSaveRequest batch = new ConstraintBatchSaveRequest();
-            batch.setProjectId(P1);
-            batch.setOrGroupId("band-" + g);
-            List<ConstraintSaveRequest> members = new ArrayList<>();
-            for (int m = 0; m < membersPerGroup; m++) {
-                members.add(memberRequest(
-                        "band-" + g + "-m" + m,
-                        m % 2 == 0 ? "x < 10" : "x > 40",
-                        m % 2 == 0 ? null : 40.0,
-                        m % 2 == 0 ? 10.0 : null,
-                        m % 3 == 0 ? "AVERAGE" : "SAMPLE"));
-            }
-            batch.setConstraints(members);
-            List<String> ids = service.createConstraintBatch(batch);
-            assertEquals(membersPerGroup, ids.size(), "每组成员应全部创建");
+        List<String> ids = service.createConstraintBatch(batch);
+
+        assertEquals(deviceCount, ids.size(), "类别成员应物化为每设备一条约束");
+        for (int d = 1; d <= deviceCount; d++) {
+            String deviceId = P1 + "-device-" + d;
+            String seq = seqId(P1, String.valueOf(d), "OT");
+            String id = "band-low_" + seq;
+            assertTrue(ids.contains(id), "应产生实例级约束 ID: " + id);
+            TimeseriesConstraint stored = cache.getConstraint(P1, id).orElseThrow();
+            assertEquals(Map.of("x", seq), stored.getVariableMapping(),
+                    "物化后映射应为具体序列");
+            assertEquals("temperature-check", stored.getRuleSetId());
+            assertEquals(deviceId, stored.getRuleInstanceId(),
+                    "ruleInstanceId 应由服务端按设备自动生成");
+            assertEquals("band", stored.getOrGroupId(), "orGroupId 原样保留");
+            assertTrue(stored.getConstraintName().contains(deviceId), "名称应标注设备");
         }
 
-        // Core 端：每组恰好一次 syncConstraints（组原子送达）
-        assertEquals(groupCount, coreFake.constraintRequests.size(),
-                "每个 OR 组应只发一次 Core syncConstraints");
-
-        for (int g = 0; g < groupCount; g++) {
-            SyncConstraintsRequest req = coreFake.constraintRequests.get(g);
-            assertEquals(P1, req.getProjectId());
-            assertEquals(membersPerGroup * deviceCount, req.getItemsCount(),
-                    "组成员 × 设备数 = 展开后的规则数");
-            List<RuntimeConstraintConfig> items = req.getItemsList();
-            for (RuntimeConstraintConfig item : items) {
-                assertTrue(item.getEnabled());
-                ConstraintRule rule = item.getRule();
-                // constraint_id 带序列后缀
-                assertTrue(rule.getConstraintId().matches("band-" + g + "-m\\d_" + seqId(P1, "\\d", "OT")),
-                        "constraint_id 应带序列后缀: " + rule.getConstraintId());
-                // or_group_id 带序列后缀（不丢弃）
-                assertTrue(rule.getOrGroupId().matches("band-" + g + "_" + seqId(P1, "\\d", "OT")),
-                        "or_group_id 应带序列后缀: " + rule.getOrGroupId());
-            }
-
-            // 同设备规则共享同一后缀组 ID，不同设备组 ID 不同
-            Set<String> groupIds = items.stream()
-                    .map(item -> item.getRule().getOrGroupId())
-                    .collect(Collectors.toSet());
-            assertEquals(deviceCount, groupIds.size(),
-                    "展开后应按设备拆分为 " + deviceCount + " 个独立 OR 子句");
-            for (String deviceGroupId : groupIds) {
-                long count = items.stream()
-                        .filter(item -> item.getRule().getOrGroupId().equals(deviceGroupId))
-                        .count();
-                assertEquals(membersPerGroup, count, "同设备子句应包含全部组成员");
-            }
+        assertEquals(1, coreFake.constraintRequests.size(), "整批只发一次 Core 请求");
+        SyncConstraintsRequest req = coreFake.constraintRequests.get(0);
+        assertEquals(deviceCount, req.getItemsCount());
+        for (RuntimeConstraintConfig item : req.getItemsList()) {
+            assertTrue(item.getEnabled());
+            ConstraintRule rule = item.getRule();
+            assertEquals("band", rule.getOrGroupId(), "具名模式 orGroupId 不追加后缀");
+            assertTrue(rule.getConstraintId().startsWith("band-low_"),
+                    "constraint_id 应已带序列后缀: " + rule.getConstraintId());
+            assertEquals(1, rule.getVariableMappingMap().size());
+            assertTrue(rule.getVariableMappingMap().get("x").startsWith(P1));
         }
     }
 
-    // ── 2. 同组「同序列映射」成员 OR 成同一个 clause，跨设备不合并 ──
+    // ── 2. 同一 orGroupId 跨设备不合并：ruleInstanceId 按设备隔离 ──
 
     @Test
-    void sameSequenceMembersShareGroupPerDeviceWithoutCrossDeviceMerge() {
+    void sameOrGroupAcrossDevicesIsolatedByRuleInstanceId() {
         buildWorld(P1, 3, List.of("OT"));
 
         ConstraintBatchSaveRequest batch = new ConstraintBatchSaveRequest();
         batch.setProjectId(P1);
-        batch.setOrGroupId("ot-band");
-        batch.setConstraints(List.of(
-                memberRequest("ot-below-10", "x < 10", null, 10.0, "SAMPLE"),
-                memberRequest("ot-above-40", "x > 40", 40.0, null, "SAMPLE")));
+        batch.setRuleSetId("ot-band");
+        ConstraintSaveRequest a = memberRequest("ot-below-10", "x < 10", null, 10.0, "SAMPLE");
+        ConstraintSaveRequest b = memberRequest("ot-above-40", "x > 40", 40.0, null, "SAMPLE");
+        a.setOrGroupId("band");
+        b.setOrGroupId("band");
+        batch.setConstraints(List.of(a, b));
         service.createConstraintBatch(batch);
 
         assertEquals(1, coreFake.constraintRequests.size());
         SyncConstraintsRequest req = coreFake.constraintRequests.get(0);
-        assertEquals(6, req.getItemsCount());
+        assertEquals(6, req.getItemsCount(), "2 成员 × 3 设备 = 6 条规则");
 
-        Map<String, List<ConstraintRule>> clauses = new LinkedHashMap<>();
+        Map<String, List<ConstraintRule>> byInstance = new LinkedHashMap<>();
         for (RuntimeConstraintConfig item : req.getItemsList()) {
-            clauses.computeIfAbsent(item.getRule().getOrGroupId(), k -> new ArrayList<>())
+            byInstance.computeIfAbsent(item.getRule().getRuleInstanceId(), k -> new ArrayList<>())
                     .add(item.getRule());
         }
-        assertEquals(3, clauses.size(), "2 成员 × 3 设备 = 3 个独立 OR 子句");
-        for (List<ConstraintRule> members : clauses.values()) {
-            assertEquals(2, members.size(), "每个子句应包含 2 个组成员");
-            Set<String> ids = members.stream().map(ConstraintRule::getConstraintId).collect(Collectors.toSet());
-            Set<String> groups = members.stream().map(ConstraintRule::getOrGroupId).collect(Collectors.toSet());
-            assertEquals(1, groups.size());
-            assertEquals(2, ids.size());
-            String seq = groups.iterator().next().substring("ot-band_".length());
-            for (ConstraintRule rule : members) {
-                assertEquals(seq, rule.getVariableMappingMap().get("x"),
-                        "同一子句的成员必须映射到同一序列");
+        assertEquals(3, byInstance.size(), "每个设备一个独立规则实例");
+        for (List<ConstraintRule> rules : byInstance.values()) {
+            assertEquals(2, rules.size(), "同一实例应包含全部组成员");
+            Set<String> seqs = rules.stream()
+                    .map(rule -> rule.getVariableMappingMap().get("x"))
+                    .collect(Collectors.toSet());
+            assertEquals(1, seqs.size(), "同一实例内成员必须映射到同一序列");
+            for (ConstraintRule rule : rules) {
+                assertEquals("band", rule.getOrGroupId());
             }
         }
     }
@@ -230,7 +212,6 @@ class ConstraintOrGroupLargeScaleTests {
         ConstraintBatchSaveRequest batch = new ConstraintBatchSaveRequest();
         batch.setProjectId(P1);
         batch.setRuleSetId("temperature-check");
-        batch.setRuleInstanceId("device-a");
         ConstraintSaveRequest a = memberRequest("a", "x < 5", null, 5.0, "SAMPLE");
         ConstraintSaveRequest b = memberRequest("b", "x > 9", 9.0, null, "SAMPLE");
         ConstraintSaveRequest c = memberRequest("c", "x < 20", null, 20.0, "SAMPLE");
@@ -246,7 +227,8 @@ class ConstraintOrGroupLargeScaleTests {
         assertEquals(3, rules.size());
         for (ConstraintRule rule : rules) {
             assertEquals("temperature-check", rule.getRuleSetId());
-            assertEquals("device-a", rule.getRuleInstanceId());
+            assertEquals(P1 + "-device-1", rule.getRuleInstanceId(),
+                    "ruleInstanceId 由服务端按设备自动生成");
         }
         assertEquals(List.of("alternatives", "alternatives", ""),
                 rules.stream().map(ConstraintRule::getOrGroupId).toList());
@@ -260,7 +242,7 @@ class ConstraintOrGroupLargeScaleTests {
 
         ConstraintBatchSaveRequest batch = new ConstraintBatchSaveRequest();
         batch.setProjectId(P1);
-        batch.setOrGroupId("agg-group");
+        batch.setRuleSetId("agg-rule");
         List<ConstraintSaveRequest> members = new ArrayList<>();
         members.add(memberRequest("agg-sample", "x < 5", null, 5.0, "SAMPLE"));
         members.add(memberRequest("agg-avg", "x < 6", null, 6.0, "AVERAGE"));
@@ -304,17 +286,18 @@ class ConstraintOrGroupLargeScaleTests {
     void batchValidationFailuresRejectWholeBatchWithoutCoreRequests() {
         buildWorld(P1, 1, List.of("OT"));
 
-        // 空组 ID
-        ConstraintBatchSaveRequest emptyGroup = new ConstraintBatchSaveRequest();
-        emptyGroup.setProjectId(P1);
-        emptyGroup.setOrGroupId("");
-        emptyGroup.setConstraints(List.of(memberRequest("m1", "x < 5", null, 5.0, "SAMPLE")));
-        assertThrows(BusinessException.class, () -> service.createConstraintBatch(emptyGroup));
+        // 缺 ruleSetId
+        ConstraintBatchSaveRequest noRuleSet = new ConstraintBatchSaveRequest();
+        noRuleSet.setProjectId(P1);
+        noRuleSet.setConstraints(List.of(memberRequest("m1", "x < 5", null, 5.0, "SAMPLE")));
+        BusinessException missingRuleSet = assertThrows(BusinessException.class,
+                () -> service.createConstraintBatch(noRuleSet));
+        assertTrue(missingRuleSet.getMessage().contains("ruleSetId must not be empty"));
 
         // 批内重复约束 ID
         ConstraintBatchSaveRequest dup = new ConstraintBatchSaveRequest();
         dup.setProjectId(P1);
-        dup.setOrGroupId("g-dup");
+        dup.setRuleSetId("dup-rule");
         dup.setConstraints(List.of(
                 memberRequest("dup-id", "x < 5", null, 5.0, "SAMPLE"),
                 memberRequest("dup-id", "x > 6", 6.0, null, "SAMPLE")));
@@ -325,7 +308,7 @@ class ConstraintOrGroupLargeScaleTests {
         int coreRequestsAfterSingle = coreFake.constraintRequests.size();
         ConstraintBatchSaveRequest conflict = new ConstraintBatchSaveRequest();
         conflict.setProjectId(P1);
-        conflict.setOrGroupId("g-conflict");
+        conflict.setRuleSetId("conflict-rule");
         conflict.setConstraints(List.of(
                 memberRequest("existing-c", "x < 5", null, 5.0, "SAMPLE"),
                 memberRequest("new-c", "x > 6", 6.0, null, "SAMPLE")));
@@ -337,6 +320,26 @@ class ConstraintOrGroupLargeScaleTests {
         // 冲突批次中未被冲突的成员也不应落库
         assertFalse(cache.getConstraint(P1, "new-c").isPresent(),
                 "校验失败时批内其他成员也不应写入");
+    }
+
+    // ── 6. 单实例成员的 ruleInstanceId 也由服务端自动生成 ──
+
+    @Test
+    void namedCombinationFillsRuleInstanceIdAutomatically() {
+        buildWorld(P1, 1, List.of("OT"));
+
+        ConstraintBatchSaveRequest batch = new ConstraintBatchSaveRequest();
+        batch.setProjectId(P1);
+        batch.setRuleSetId("auto-instance-rule");
+        batch.setConstraints(List.of(memberRequest("inst-a", "x < 5", null, 5.0, "SAMPLE")));
+        service.createConstraintBatch(batch);
+
+        TimeseriesConstraint stored = cache.getConstraint(P1, "inst-a").orElseThrow();
+        assertEquals(P1 + "-device-1", stored.getRuleInstanceId(),
+                "单实例成员也应自动写入设备标识");
+        assertEquals(1, coreFake.constraintRequests.size());
+        assertEquals(P1 + "-device-1",
+                coreFake.constraintRequests.get(0).getItems(0).getRule().getRuleInstanceId());
     }
 
     // ── helpers ──────────────────────────────────────────────────────

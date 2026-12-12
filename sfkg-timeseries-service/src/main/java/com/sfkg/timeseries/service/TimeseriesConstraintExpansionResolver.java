@@ -87,7 +87,7 @@ public class TimeseriesConstraintExpansionResolver {
         }
 
         String firstVar = expandedByVar.keySet().stream().findFirst().orElse(null);
-        Map<String, Map<String, String>> deviceRules = new LinkedHashMap<>();
+        Map<String, DeviceRule> deviceRules = new LinkedHashMap<>();
 
         if (firstVar != null && !expandedByVar.get(firstVar).isEmpty()) {
             for (String seqId : expandedByVar.get(firstVar)) {
@@ -119,21 +119,26 @@ public class TimeseriesConstraintExpansionResolver {
                 }
 
                 if (allMatched) {
-                    deviceRules.computeIfAbsent(ruleKey, key -> new LinkedHashMap<>()).putAll(varMap);
+                    deviceRules.computeIfAbsent(ruleKey, key -> new DeviceRule(deviceId, new LinkedHashMap<>()))
+                            .variableMapping().putAll(varMap);
                 }
             }
         } else {
-            deviceRules.put("_default", new LinkedHashMap<>(rawMapping));
+            deviceRules.put("_default", new DeviceRule("_default", new LinkedHashMap<>(rawMapping)));
         }
 
         List<ExpandedConstraintRule> result = new ArrayList<>();
-        for (Map<String, String> varMap : deviceRules.values()) {
+        for (DeviceRule deviceRule : deviceRules.values()) {
             result.add(new ExpandedConstraintRule(
-                    buildExpandedConstraintId(constraintId, varMap),
-                    new LinkedHashMap<>(varMap),
-                    buildExpandedOrGroupId(orGroupId, varMap)));
+                    buildExpandedConstraintId(constraintId, deviceRule.variableMapping()),
+                    new LinkedHashMap<>(deviceRule.variableMapping()),
+                    buildExpandedOrGroupId(orGroupId, deviceRule.variableMapping()),
+                    deviceRule.deviceId()));
         }
         return result;
+    }
+
+    private record DeviceRule(String deviceId, Map<String, String> variableMapping) {
     }
 
     private List<String> resolveToSequences(String projectId, Collection<String> ids) {
@@ -172,9 +177,12 @@ public class TimeseriesConstraintExpansionResolver {
 
     private String buildExpandedConstraintId(String constraintId, Map<String, String> varMap) {
         String suffix = ruleSuffix(varMap);
-        return suffix.isEmpty()
-                ? nullToEmpty(constraintId)
-                : nullToEmpty(constraintId) + "_" + suffix;
+        if (suffix.isEmpty()) {
+            return nullToEmpty(constraintId);
+        }
+        String base = nullToEmpty(constraintId);
+        // 物化后的约束 ID 已带序列后缀，同步时不再重复追加。
+        return base.endsWith("_" + suffix) ? base : base + "_" + suffix;
     }
 
     /**
@@ -187,7 +195,10 @@ public class TimeseriesConstraintExpansionResolver {
             return "";
         }
         String suffix = ruleSuffix(varMap);
-        return suffix.isEmpty() ? orGroupId : orGroupId + "_" + suffix;
+        if (suffix.isEmpty()) {
+            return orGroupId;
+        }
+        return orGroupId.endsWith("_" + suffix) ? orGroupId : orGroupId + "_" + suffix;
     }
 
     private String nullToEmpty(String value) {
@@ -197,6 +208,7 @@ public class TimeseriesConstraintExpansionResolver {
     public record ExpandedConstraintRule(
             String constraintId,
             Map<String, String> variableMapping,
-            String orGroupId) {
+            String orGroupId,
+            String deviceId) {
     }
 }
