@@ -239,13 +239,15 @@ class AnalysisEngine:
 
             # ④ 调 C 约束检查（把预测值包成 AlignedWindowData 传给 C）
             constraint_ids = list(task.semantic_context.constraint_ids)
-            logger.info("[engine] 任务 %s 收到的 constraint_ids = %s",
-                        task.task_id, constraint_ids)
+            rule_set_instances = list(task.semantic_context.rule_set_instances)
+            logger.info("[engine] 任务 %s 收到的 rule_set_instances=%s legacy_constraint_ids=%s",
+                        task.task_id, rule_set_instances, constraint_ids)
             aligned = self._build_aligned(target, out_ts, preds)
             _t = time.perf_counter()
             satisfied, violations = self.core.check_constraints(
                 constraint_ids, aligned_data=aligned,
-                project_id=task.project_id)
+                project_id=task.project_id,
+                rule_set_instances=rule_set_instances)
             check_ms = (time.perf_counter() - _t) * 1e3
             logger.info(f"[engine] ④调 C 约束检查：satisfied={satisfied}，违规 {len(violations)} 条")
 
@@ -263,6 +265,10 @@ class AnalysisEngine:
                     # 有），预测预警固定默认 MEDIUM。异常事件才映射任务等级名。
                     severity=pb.SEVERITY_MEDIUM,
                     source=pb.ANOMALY_SOURCE_FORECAST,
+                    rule_set_id=(rule_set_instances[0].rule_set_id
+                                 if rule_set_instances else ""),
+                    rule_instance_id=(rule_set_instances[0].rule_instance_id
+                                      if rule_set_instances else ""),
                 )
                 # 失败不重试（失败语义拍板），只计数可观测（事件写入峰值保护）
                 if ok:
