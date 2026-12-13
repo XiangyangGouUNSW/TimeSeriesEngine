@@ -147,6 +147,13 @@ if(SFKG_BUILD_GRPC)
             PRIVATE sfkg_timeseries_grpc)
         add_test(NAME continuous_constraint_state_test
             COMMAND continuous_constraint_state_test)
+
+        add_executable(check_constraints_scope_test
+            tests/check_constraints_scope_test.cpp)
+        target_link_libraries(check_constraints_scope_test
+            PRIVATE sfkg_timeseries_grpc)
+        add_test(NAME check_constraints_scope_test
+            COMMAND check_constraints_scope_test)
     endif()
 
     add_executable(etth1-grpc-history-demo
