@@ -138,7 +138,10 @@ def test_save_load_roundtrip() -> None:
     try:
         m.save(path)
         m2 = GcadAnomalyModel(**CFG, target_index=2)
-        m2.load_dict(_torch_load(path))
+        ckpt = _torch_load(path)
+        ckpt.pop("norm_type")  # backward-compatible pre-ablation BatchNorm checkpoint
+        m2.load_dict(ckpt)
+        assert m2.norm_type == "batch"
         assert m2.fitted, "load 后应 fitted"
         d1 = [(f["index"], round(f["score"], 6)) for f in m.detect(win)]
         d2 = [(f["index"], round(f["score"], 6)) for f in m2.detect(win)]
@@ -174,7 +177,11 @@ def test_constant_data_no_crash() -> None:
     hist = np.ones((120, 2), dtype=np.float32)
     m = GcadAnomalyModel(**CFG, target_index=1)
     m.fit(hist)
-    assert m.fitted, "常量数据也应能完成 fit（σ+1e-8 兜底）"
+    assert m.fitted, "常量数据也应能完成 fit"
+    from sklearn.preprocessing import StandardScaler
+    probe = np.array([[1., 1.], [2., 1.], [1., 3.]], dtype=np.float32)
+    np.testing.assert_allclose((probe-m._norm_mean)/m._norm_std,
+                               StandardScaler().fit(hist).transform(probe))
     assert m.detect(np.ones((30, 2), dtype=np.float32)) == [], \
         "常量窗口 → 与正常图同构 → 无检出"
     single = GcadAnomalyModel(**CFG, target_index=0)
@@ -197,9 +204,78 @@ def test_short_data_not_fitted() -> None:
     _ok("短数据 → 静默不训练（fitted=False）且 detect 空")
 
 
+def test_capped_validation_keeps_time_order() -> None:
+    """A capped validation set must remain contiguous for SMA-3 thresholding."""
+    history = _pattern_causal(300)
+    cfg = {**CFG, "epochs": 2, "max_train_windows": 32,
+           "n_norm_samples": 32}
+    model = GcadAnomalyModel(**cfg, target_index=2)
+    model.fit(history)
+    assert model.fitted
+    n_train = int(len(history) * (1 - cfg["val_frac"]))
+    full_validation_scores = model.score_segment(history[n_train - cfg["tau"]:])
+    assert len(model._val_S) == cfg["max_train_windows"]
+    np.testing.assert_allclose(model._val_S,
+                               full_validation_scores[-cfg["max_train_windows"]:],
+                               rtol=1e-5, atol=1e-5)
+    _ok("验证窗口封顶后仍按时间连续，SMA-3 阈值口径正确")
+
+
 def _torch_load(path: str) -> dict:
     import torch
     return torch.load(path, weights_only=False)
+
+
+def test_layer_norm_roundtrip_and_batch_independence() -> None:
+    import torch
+    cfg = {**CFG, "epochs": 2, "norm_type": "layer"}
+    m = GcadAnomalyModel(**cfg)
+    history = _pattern_causal(300)
+    m.fit(history)
+    loaded = GcadAnomalyModel(**CFG)
+    loaded.load_dict(m._ckpt())
+    assert loaded.norm_type == "layer"
+    np.testing.assert_array_equal(m.score_segment(history[-40:]),
+                                  loaded.score_segment(history[-40:]))
+    z = (history - m._norm_mean) / m._norm_std
+    x = torch.tensor(np.stack([z[:m.tau], z[20:20+m.tau]]), device=m._device)
+    with torch.no_grad():
+        together = m._model(x)
+        separate = torch.cat([m._model(v[None]) for v in x])
+    torch.testing.assert_close(together, separate)
+    assert torch.isfinite(together).all()
+    _ok("LayerNorm checkpoint 往返分数一致，逐窗/批量预测一致")
+
+
+def test_graph_backends_equivalent() -> None:
+    """Batch-output gradients preserve the per-window Jacobian and edge axes."""
+    import torch
+    history = _pattern_causal(300)
+    for norm in ("batch", "layer"):
+        m = GcadAnomalyModel(**{**CFG, "epochs": 2, "norm_type": norm})
+        m.fit(history)
+        z = (history-m._norm_mean)/m._norm_std
+        windows = np.stack([z[t:t+m.tau] for t in (0, 25, 40, 70, 110)])
+        targets = np.stack([z[t+m.tau] for t in (0, 25, 40, 70, 110)])
+        m._chunk = 2  # also exercise a final incomplete chunk
+        m._model.double()
+        original = m._graphs_batch(windows.astype(np.float64), targets.astype(np.float64))
+        m.graph_backend = "autograd"
+        with torch.no_grad():
+            alternative = m._graphs_batch(windows.astype(np.float64), targets.astype(np.float64))
+        np.testing.assert_allclose(original, alternative, rtol=1e-8, atol=1e-8)
+        m._model.float()
+        loaded = GcadAnomalyModel(**CFG)
+        loaded.load_dict(m._ckpt())
+        assert loaded.graph_backend == "autograd"
+        loaded._chunk = m._chunk
+        np.testing.assert_array_equal(m.score_segment(history[-40:]),
+                                      loaded.score_segment(history[-40:]))
+        legacy = m._ckpt()
+        legacy.pop("graph_backend")
+        loaded.load_dict(legacy)
+        assert loaded.graph_backend == "vmap"
+    _ok("两种归一化下图后端等价，autograd checkpoint 和旧 checkpoint 兼容")
 
 
 def main() -> None:
@@ -208,6 +284,9 @@ def main() -> None:
     test_prior_edge_gate()
     test_constant_data_no_crash()
     test_short_data_not_fitted()
+    test_capped_validation_keeps_time_order()
+    test_layer_norm_roundtrip_and_batch_independence()
+    test_graph_backends_equivalent()
     print(f"\n深度 GCAD 专项测试通过 ✓（{_PASS} 项断言）")
 
 

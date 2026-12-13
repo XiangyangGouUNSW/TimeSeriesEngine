@@ -162,14 +162,16 @@ class _RevIN(torch.nn.Module):
 class _ResBlock(torch.nn.Module):
     """TSMixer 残差块（官方仓库 models/common.py 原样移植）：时间线性（BatchNorm
     展平归一，官方原样）+ 特征线性（ff_dim 隐维）。全部 out-of-place
-    （vmap/jacrev 对原地修改会报错/算错）；无 Dropout（论文 dropout=0）。"""
+    （vmap/jacrev 对原地修改会报错/算错）；无 Dropout（论文 dropout=0）。
+    可选 norm_type="layer" 用于 TSMixer 归一化消融；默认仍为官方 BatchNorm。"""
 
-    def __init__(self, input_shape, dropout, ff_dim):
+    def __init__(self, input_shape, dropout, ff_dim, norm_type="batch"):
         super().__init__()
-        self.norm1 = torch.nn.BatchNorm1d(input_shape[0] * input_shape[1])
+        norm_cls = {"batch": torch.nn.BatchNorm1d, "layer": torch.nn.LayerNorm}[norm_type]
+        self.norm1 = norm_cls(input_shape[0] * input_shape[1])
         self.linear1 = torch.nn.Linear(input_shape[0], input_shape[0])
         self.dropout1 = torch.nn.Dropout(dropout)
-        self.norm2 = torch.nn.BatchNorm1d(input_shape[0] * input_shape[1])
+        self.norm2 = norm_cls(input_shape[0] * input_shape[1])
         self.linear2 = torch.nn.Linear(input_shape[-1], ff_dim)
         self.dropout2 = torch.nn.Dropout(dropout)
         self.linear3 = torch.nn.Linear(ff_dim, input_shape[-1])
@@ -198,13 +200,13 @@ class _TSMixerRevIN(torch.nn.Module):
 
     def __init__(self, n_seq: int, tau: int, pred_len: int = 1,
                  n_block: int = 6, dropout: float = 0.0, ff_dim: int = 1024,
-                 target_slice=None):
+                 target_slice=None, norm_type="batch"):
         super().__init__()
         self.target_slice = (slice(None) if target_slice is None
                              else target_slice)
         self.rev_norm = _RevIN(n_seq)
         self.res_blocks = torch.nn.ModuleList(
-            [_ResBlock((tau, n_seq), dropout, ff_dim) for _ in range(n_block)])
+            [_ResBlock((tau, n_seq), dropout, ff_dim, norm_type) for _ in range(n_block)])
         self.linear = torch.nn.Linear(tau, pred_len)
 
     def forward(self, x):
@@ -221,16 +223,17 @@ class _TSMixerRevIN(torch.nn.Module):
 
 class GcadAnomalyModel(AnomalyModel):
     """深度 GCAD（AAAI 2025，arXiv 2501.13493）异常检测：TSMixerRevIN 预测器 +
-    梯度格兰杰因果图。**2026-10-30 起为论文官方链路原样实现**（此前是缩小简化版，
+    梯度格兰杰因果图。**2026-10-30 起采用论文官方架构与训练链路**（此前是缩小简化版，
     与合同验收数字不一致，已按用户"评测方法 = 工厂实际方法"原则重写）：
     架构（RevIN+ResBlock×n_block）、训练协议（80/20 切分、早停、drop_last 批）、
-    打分链（对称稀疏化 sparse_th、相对偏差 mean+eps、SMA-3 平滑）逐环节对应官方仓库
-    Tc99m/GCAD；构造默认值 = 官方 run.sh SMAP 配置 = 合同验收达标配置
-    （SMAP D-3 点级验收已用工厂代码复验，见 eval_workspace/results 指标卡）。
+    打分链采用对称稀疏化、相对偏差与 SMA-3。工厂保留对角边（阈值0），且仅在
+    偏差分母加 eps；作者 test.py 对对角也应用 sparse_th，相减前也加 eps。
+    构造默认值采用官方 run.sh 的 SMAP 参数；历史 D-3 案例结果不代表整个数据集
+    达标，全量评测见 eval_workspace/full_benchmark_2026-12-09。
 
     fit：TSMixerRevIN 用滑动窗口 X∈R^{B×τ×N} 预测全通道下一时刻 ŷ∈R^N（MSE 训练，
         验证段早停回滚最优）；逐通道损失 L_j=(ŷ_j-y_j)²，反传得 ∂L_j/∂X，因果强度
-        a_{i,j}=2|ŷ_j-y_j|·mean_φ|∂L_j/∂x_{φ,i}|（官方 batch 反传逐窗等价，工厂用
+        a_{i,j}=2|ŷ_j-y_j|·mean_φ|∂ŷ_j/∂x_{φ,i}|（官方 batch 反传逐窗等价，工厂用
         jacrev 逐窗同式计算），构成因果矩阵 A∈R^{N×N}；Bernoulli(p) 采样训练窗口
         平均得正常因果图 Ā_norm；验证段分数 SMA-3 平滑后取分位作阈值。
     detect：实时窗口算因果图 → 对称稀疏化 → 因果偏差打分
@@ -280,6 +283,8 @@ class GcadAnomalyModel(AnomalyModel):
         correlation_prior: dict[int, float] | None = None,
         relations_prior: dict[int, float] | None = None,
         corr_threshold: float = 0.1,
+        norm_type: str = "batch",     # optional TSMixer normalization ablation
+        graph_backend: str = "vmap", # autograd: same Jacobian via independent batch outputs
     ):
         _require_torch()
         # 防御：engine 从 config.yaml 以 **gcad 透传这些参数，PyYAML 会把科学计数
@@ -289,6 +294,12 @@ class GcadAnomalyModel(AnomalyModel):
         self.n_block = int(n_block)
         self.ff_dim = int(ff_dim)
         self.dropout = float(dropout)
+        if norm_type not in ("batch", "layer"):
+            raise ValueError("norm_type must be 'batch' or 'layer'")
+        self.norm_type = norm_type
+        if graph_backend not in ("vmap", "autograd"):
+            raise ValueError("graph_backend must be 'vmap' or 'autograd'")
+        self.graph_backend = graph_backend
         self.pred_len = int(pred_len)
         self.epochs = int(epochs)
         self.batch_size = int(batch_size)
@@ -373,6 +384,26 @@ class GcadAnomalyModel(AnomalyModel):
         """
         dev = self._device
         outs = []
+        if self.graph_backend == "autograd":
+            if self._model.training:
+                raise RuntimeError("GCAD graph extraction requires eval mode")
+            # In eval mode all model operations are independent across batch
+            # items. Differentiating sum_b y[b,j] therefore gives each window's
+            # own Jacobian column, without an extra vmap dimension in backward.
+            with torch.enable_grad():
+                for start in range(0, len(windows), self._chunk):
+                    x = torch.tensor(windows[start:start+self._chunk],
+                                     device=dev, requires_grad=True)
+                    y = torch.tensor(ys[start:start+self._chunk], device=dev)
+                    yh = self._model(x).squeeze(1)
+                    factor = 2.0 * (yh.detach()-y).abs()
+                    columns = []
+                    for j in range(y.shape[1]):
+                        grad = torch.autograd.grad(yh[:, j].sum(), x,
+                                                   retain_graph=j+1<y.shape[1])[0]
+                        columns.append(grad.abs().mean(1)*factor[:, j:j+1])
+                    outs.append(torch.stack(columns, dim=2).detach())
+            return torch.cat(outs, dim=0).cpu().numpy()
         with torch.no_grad():
             for start in range(0, len(windows), self._chunk):
                 chunk_w = torch.tensor(windows[start:start + self._chunk],
@@ -409,10 +440,11 @@ class GcadAnomalyModel(AnomalyModel):
     # ---------- 偏差打分 ----------
 
     def _deviation_components(self, A_sparse: np.ndarray) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
-        """论文式 10-12：返回 (S, Sc, St)，S=Sc+β·St（全 N×N 图）。
+        """返回相对偏差 (S, Sc, St)，S=Sc+β·St（全 N×N 图）。
 
-        Sc=mean(|Ã-Ā|/(Ā+ε)) 与官方 err_score 同式（官方 standard=Ā+1e-4，逐元素
-        相对偏差后 torch.mean）；β=0（论文链）时 S=Sc。St（对角偏离）是工厂扩展项。
+        工厂 Sc=mean(|Ã-Ā|/(Ā+ε))，保持已有 checkpoint 的评分口径。
+        作者 test.py 使用 standard=Ā+ε，同时用于分子相减与分母；两者并非逐位等价。
+        β=0 时 S=Sc；St（对角偏离）是工厂扩展项。
         """
         eps = self.eps
         An = self._A_norm
@@ -468,6 +500,9 @@ class GcadAnomalyModel(AnomalyModel):
             return
         mu = history[:n_train].mean(axis=0).astype(np.float32)
         std = history[:n_train].std(axis=0).astype(np.float32) + 1e-8
+        # 恒定训练列使用单位尺度；否则首次变化会被 1e-8 放大一亿倍。
+        # 用极差判断，避免 float32 求均值累积误差把常量误判为小方差。
+        std[np.ptp(history[:n_train], axis=0) == 0] = 1.0
         X = (history - mu) / std
 
         # 滑窗样本：x=X[t-tau:t]，y=X[t]（窗口后的下一行），stride 1 完整窗。
@@ -494,7 +529,8 @@ class GcadAnomalyModel(AnomalyModel):
         # 验证段早停 patience 轮、回滚最优 checkpoint；train_budget_s=0 关闭预算，
         # 论文训练必须完整跑完——早停已兜底，D-3 实测数轮即停）。
         model = _TSMixerRevIN(n_seq, self.tau, self.pred_len, self.n_block,
-                              self.dropout, self.ff_dim).to(self._device)
+                              self.dropout, self.ff_dim,
+                              norm_type=self.norm_type).to(self._device)
         opt = torch.optim.Adam(model.parameters(), lr=self.learning_rate)
         wt = torch.tensor(train_windows, device=self._device)
         yt = torch.tensor(train_ys, device=self._device)
@@ -516,7 +552,9 @@ class GcadAnomalyModel(AnomalyModel):
             for start in range(0, n_full * self.batch_size, self.batch_size):
                 idx = perm[start:start + self.batch_size]
                 opt.zero_grad()
-                loss = ((model(wt[idx]) - yt[idx]) ** 2).mean()
+                # 预测为 [B, pred_len=1, N]；目标必须保留预测步维，
+                # 否则 [B, N] 会广播成 [B, B, N]，混入其他样本的标签。
+                loss = ((model(wt[idx]) - yt[idx].unsqueeze(1)) ** 2).mean()
                 loss.backward()
                 opt.step()
                 if self.train_budget_s > 0 and time.monotonic() - t0 > self.train_budget_s:
@@ -531,10 +569,10 @@ class GcadAnomalyModel(AnomalyModel):
                                   self.batch_size)):
                         val_mloss = (val_mloss * i
                                      + ((model(vt[start:start + self.batch_size])
-                                         - vy[start:start + self.batch_size]) ** 2)
+                                         - vy[start:start + self.batch_size].unsqueeze(1)) ** 2)
                                      .mean().item()) / (i + 1)
                 elif has_val and len(val_windows):
-                    val_mloss = float(((model(vt) - vy) ** 2).mean().item())
+                    val_mloss = float(((model(vt) - vy.unsqueeze(1)) ** 2).mean().item())
                 else:
                     val_mloss = float("inf")
             if val_mloss < best_loss:
@@ -596,8 +634,10 @@ class GcadAnomalyModel(AnomalyModel):
         if val_windows is not None and len(val_windows) >= max(4, self.tau):
             if self.max_train_windows > 0 \
                     and len(val_windows) > self.max_train_windows:
-                v_idx = rng.choice(len(val_windows), self.max_train_windows,
-                                   replace=False)
+                # SMA-3 依赖时间相邻窗口；随机抽样会把不相邻的验证点
+                # 当作相邻点平滑，PSM 这类长验证段需保留连续时间顺序。
+                v_idx = np.arange(len(val_windows) - self.max_train_windows,
+                                  len(val_windows))
                 val_windows, val_ys = val_windows[v_idx], val_ys[v_idx]
             A_score = self._sparsify(
                 self._graphs_batch(val_windows, val_ys), self._H)
@@ -691,6 +731,8 @@ class GcadAnomalyModel(AnomalyModel):
             "n_block": self.n_block,
             "ff_dim": self.ff_dim,
             "dropout": self.dropout,
+            "norm_type": self.norm_type,
+            "graph_backend": self.graph_backend,
             "state_dict": self._model.state_dict(),
             "norm_mean": self._norm_mean,
             "norm_std": self._norm_std,
@@ -723,9 +765,11 @@ class GcadAnomalyModel(AnomalyModel):
         self.n_block = int(ckpt["n_block"])
         self.ff_dim = int(ckpt["ff_dim"])
         self.dropout = float(ckpt.get("dropout", 0.0))
+        self.norm_type = ckpt.get("norm_type", "batch")
+        self.graph_backend = ckpt.get("graph_backend", "vmap")
         self._model = _TSMixerRevIN(self._n_seq, self.tau, self.pred_len,
                                     self.n_block, self.dropout,
-                                    self.ff_dim).to(self._device)
+                                    self.ff_dim, norm_type=self.norm_type).to(self._device)
         self._model.load_state_dict(ckpt["state_dict"])
         self._model.eval()
         self._norm_mean = np.asarray(ckpt["norm_mean"], dtype=np.float32)

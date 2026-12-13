@@ -155,10 +155,16 @@ def scan_entity(ds: str, ent: ev.Entity, device: str, writer, rows_seen: int,
 
     row("dlinear", mae_all, mae_norm)
     err_last = np.abs(win - last).mean(axis=(0, 1))
-    row("last-value", err_last, err_last)
+    err_last_norm = (np.abs(win[norm] - last[norm]).mean(axis=(0, 1))
+                     if norm.any() else np.full(C, np.nan))
+    row("last-value", err_last, err_last_norm)
     if seas is not None:
         err_seas = np.abs(seas_win - seas).mean(axis=(0, 1))
-        row("seasonal-naive", err_seas, err_seas)
+        normal_s = np.array([norm[i] for i, t in enumerate(ws)
+                             if off + t - m_nat >= 0], dtype=bool)
+        err_seas_norm = (np.abs(seas_win[normal_s] - seas[normal_s]).mean(
+            axis=(0, 1)) if normal_s.any() else np.full(C, np.nan))
+        row("seasonal-naive", err_seas, err_seas_norm)
 
     for m in (24, 1440):
         v = mase_vec(mae_norm, m)
