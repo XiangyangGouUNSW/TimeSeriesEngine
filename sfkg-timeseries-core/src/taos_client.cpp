@@ -1375,9 +1375,12 @@ OperationResult TaosClient::queryHistoryOverview(
     }
 
     std::ostringstream sql;
+    // TDengine's MIN/MAX aggregate functions accept numeric values, but not
+    // TIMESTAMP columns. Since ts is the primary time axis, FIRST/LAST return
+    // the boundary timestamps for each sequence under the query's time range.
     sql << "SELECT sequence_id AS sequence_id,"
-           "COUNT(*) AS point_count,MIN(ts) AS first_time,"
-           "MAX(ts) AS last_time FROM "
+           "COUNT(*) AS point_count,FIRST(ts) AS first_time,"
+           "LAST(ts) AS last_time FROM "
         << quoteIdentifier(impl_->database) << "."
         << quoteIdentifier(projectStableName(
             impl_->raw_stable_name, project_id));
