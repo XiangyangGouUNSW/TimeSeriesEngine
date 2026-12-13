@@ -244,10 +244,15 @@ class AnalysisEngine:
                         task.task_id, rule_set_instances, constraint_ids)
             aligned = self._build_aligned(target, out_ts, preds)
             _t = time.perf_counter()
+            # analysis proto 的 ForecastRuleSetInstanceRef 与 core proto 的
+            # RuleSetInstanceRef 形状相同但类不同——转成 core 类型再给 C。
+            core_refs = [cpb.RuleSetInstanceRef(
+                rule_set_id=r.rule_set_id, rule_instance_id=r.rule_instance_id)
+                for r in rule_set_instances]
             satisfied, violations = self.core.check_constraints(
                 constraint_ids, aligned_data=aligned,
                 project_id=task.project_id,
-                rule_set_instances=rule_set_instances)
+                rule_set_instances=core_refs)
             check_ms = (time.perf_counter() - _t) * 1e3
             logger.info(f"[engine] ④调 C 约束检查：satisfied={satisfied}，违规 {len(violations)} 条")
 

@@ -29,6 +29,7 @@ for _p in (str(ROOT / "src"), str(ROOT / "generated")):
 import numpy as np
 
 import timeseries_analysis_pb2 as pb
+import timeseries_core_pb2 as cpb
 from analysis_engine import AnalysisEngine
 from catboost_forecaster import CatBoostForecaster, ConstantForecaster
 from core_client import raw_points_to_aligned
@@ -91,6 +92,7 @@ class StubCore:
         self._step = 3_600_000
         self._n = len(next(iter(data.values())))
         self.check_calls = 0
+        self.last_rule_set_instances = None
 
     def _times(self):
         return [self._t0 + i * self._step for i in range(self._n)]
@@ -126,6 +128,7 @@ class StubCore:
     def check_constraints(self, constraint_ids, aligned_data=None, project_id="",
                           rule_set_instances=None):
         self.check_calls += 1
+        self.last_rule_set_instances = rule_set_instances
         return True, []
 
 
@@ -249,6 +252,24 @@ def test_string_not_supported() -> None:
 
 # ============ g) P1-4：数据不足 → DATA_NOT_READY 正常结果 ============
 
+def test_rule_set_scope_conversion() -> None:
+    print("\n[规则集作用域 → core 类型转换]")
+    data, _ = _make_data()
+    core, eng = _make_engine(data)
+    task = _ftask("t-scope", "OT", features=["T"])
+    task.semantic_context.rule_set_instances.add(
+        rule_set_id="rs-1", rule_instance_id="ri-1")
+    res = eng.run_forecast(task)
+    assert res.status == pb.ANALYSIS_STATUS_SUCCESS, f"带规则集作用域的预测应成功：{res.status}"
+    refs = core.last_rule_set_instances
+    assert refs is not None and len(refs) == 1, f"应收到 1 条作用域引用：{refs}"
+    assert isinstance(refs[0], cpb.RuleSetInstanceRef), \
+        f"应转成 core 类型 RuleSetInstanceRef，实际 {type(refs[0])}"
+    assert refs[0].rule_set_id == "rs-1" and refs[0].rule_instance_id == "ri-1", \
+        f"字段值应原样保留：{refs[0]}"
+    _ok("analysis 类型 → core 类型转换正确、字段保留")
+
+
 def test_data_not_ready() -> None:
     print("\n[数据不足 → DATA_NOT_READY 正常结果（P1-4）]")
     data, _ = _make_data(n=200)
@@ -270,6 +291,7 @@ def main() -> None:
     test_constant_forecast()
     test_nan_window()
     test_string_not_supported()
+    test_rule_set_scope_conversion()
     test_data_not_ready()
     print(f"\n离散序列预测专项测试通过 ✓（{_PASS} 项断言）")
 
