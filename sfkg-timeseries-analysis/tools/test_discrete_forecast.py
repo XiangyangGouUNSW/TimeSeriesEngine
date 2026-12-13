@@ -123,7 +123,8 @@ class StubCore:
         ts, rows = raw_points_to_aligned(self._points(ids, idx), ids)
         return AlignedWindow(timestamps_ms=ts, sequence_ids=ids, values=rows)
 
-    def check_constraints(self, constraint_ids, aligned_data=None, project_id=""):
+    def check_constraints(self, constraint_ids, aligned_data=None, project_id="",
+                          rule_set_instances=None):
         self.check_calls += 1
         return True, []
 

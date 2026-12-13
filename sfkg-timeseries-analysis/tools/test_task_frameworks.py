@@ -97,7 +97,8 @@ class FakeCore:
     def __init__(self):
         self.constraint_calls = 0
 
-    def check_constraints(self, constraint_ids, aligned_data=None, project_id=""):
+    def check_constraints(self, constraint_ids, aligned_data=None, project_id="",
+                          rule_set_instances=None):
         self.constraint_calls += 1
         return True, []
 
