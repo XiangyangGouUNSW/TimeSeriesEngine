@@ -17,6 +17,8 @@ public class AnomalyResultVO {
     private LocalDateTime eventTime;
     private String source;
     private List<String> constraintIds;
+    private String ruleSetId;
+    private String ruleInstanceId;
     private List<Double> values;
     private String status;
     private String message;

@@ -41,6 +41,11 @@ class TimeseriesTaskContextResolverTests {
         assertTrue(context.getConstraintIdsList().contains("c-temp-range_ETTh1_OT"));
         assertFalse(context.getConstraintIdsList().contains("c-temp-range"));
         assertFalse(context.getConstraintIdsList().contains("c-temp-range_ETTh2_OT"));
+        assertTrue(context.getRuleSetInstancesList().stream().anyMatch(ref ->
+                "temperature-rules".equals(ref.getRuleSetId())
+                        && "device-1".equals(ref.getRuleInstanceId())));
+        assertFalse(context.getRuleSetInstancesList().stream().anyMatch(ref ->
+                "device-2".equals(ref.getRuleInstanceId())));
     }
 
     private TimeseriesCategory category(String categoryId) {
@@ -64,6 +69,8 @@ class TimeseriesTaskContextResolverTests {
     private TimeseriesConstraint categoryConstraint() {
         TimeseriesConstraint constraint = new TimeseriesConstraint();
         constraint.setConstraintId("c-temp-range");
+        constraint.setRuleSetId("temperature-rules");
+        constraint.setRuleInstanceId("device-1");
         constraint.setConstraintName("temperature range");
         constraint.setVariableMapping(Map.of("x", "OT"));
         constraint.setConstraintExpression("x <= 100");

@@ -91,6 +91,8 @@ message AnomalyResultMessage {
   Severity severity = 6;
   AnomalySource source = 7;
   string project_id = 8;
+  string rule_set_id = 9;
+  string rule_instance_id = 10;
 }
 
 // ── Forecast result receiver message ──────────────────────────────
@@ -134,6 +136,14 @@ message SemanticContext {
   string knowledge_version = 4;
   repeated string confirmed_historical_event_ids = 5;
   string project_id = 6;
+  // Forecast constraint scope. Service owns rule-set expansion; Analysis
+  // forwards these identifiers to Core without resolving individual rules.
+  repeated ForecastRuleSetInstanceRef rule_set_instances = 7;
+}
+
+message ForecastRuleSetInstanceRef {
+  string rule_set_id = 1;
+  string rule_instance_id = 2;
 }
 
 message AnomalyTaskConfig {

@@ -93,6 +93,8 @@ public class AnomalyResultReceiverGrpcService
                 vo.setEventTime(entity.getEventTime());
                 vo.setSource(entity.getSource());
                 vo.setValues(entity.getValues());
+                vo.setRuleSetId(emptyToNull(request.getRuleSetId()));
+                vo.setRuleInstanceId(emptyToNull(request.getRuleInstanceId()));
                 if (entity.getTaskId() != null) {
                     cacheManager.ensureTableLoaded(CachedTable.ANOMALY_TASK);
                     memoryCache.getAnomalyTask(entity.getProjectId(), entity.getTaskId())

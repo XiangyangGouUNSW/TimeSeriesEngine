@@ -503,6 +503,14 @@ message CheckConstraintsRequest {
   }
   AlignmentConfig alignment_config = 5;
   string project_id = 6;
+  // Select all registered rules in these rule-set instances. When this is
+  // non-empty, Core resolves rule IDs from its runtime registry.
+  repeated RuleSetInstanceRef rule_set_instances = 7;
+}
+
+message RuleSetInstanceRef {
+  string rule_set_id = 1;
+  string rule_instance_id = 2;
 }
 
 message CheckConstraintsResponse {
@@ -511,6 +519,7 @@ message CheckConstraintsResponse {
   repeated ConstraintViolation violations = 3;
   uint64 evaluated_count = 4;
   string project_id = 5;
+  repeated RuleSetInstanceRef rule_set_instances = 6;
 }
 
 // ── Statistics ────────────────────────────────────────────────────

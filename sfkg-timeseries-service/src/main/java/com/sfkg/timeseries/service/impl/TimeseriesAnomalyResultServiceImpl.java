@@ -76,6 +76,8 @@ public class TimeseriesAnomalyResultServiceImpl implements TimeseriesAnomalyResu
         event.setEventLevel(stripSeverityPrefix(result == null ? null : result.getAnomalyLevel()));
         event.setRelatedSequences(seqIds);
         event.setRelatedRules(result != null ? result.getConstraintIds() : null);
+        event.setRuleSetId(result != null ? result.getRuleSetId() : null);
+        event.setRuleInstanceId(result != null ? result.getRuleInstanceId() : null);
         event.setEventTime(result != null && result.getEventTime() != null
                 ? result.getEventTime() : LocalDateTime.now());
         event.setEventDescription(result != null

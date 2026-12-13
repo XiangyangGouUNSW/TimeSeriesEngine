@@ -15,6 +15,7 @@ import com.sfkg.timeseries.entity.TimeseriesForecastTask;
 import com.sfkg.timeseries.entity.TimeseriesInstanceConfig;
 import com.sfkg.timeseries.entity.TimeseriesRelation;
 import com.sfkg.timeseries.grpc.SemanticContext;
+import com.sfkg.timeseries.grpc.ForecastRuleSetInstanceRef;
 import com.sfkg.timeseries.grpc.SequenceMetadata;
 import com.sfkg.timeseries.grpc.SequenceRelation;
 
@@ -188,6 +189,21 @@ public class TimeseriesTaskContextResolver {
         // constraint ids — expanded to the exact Core-side constraint_id values
         Set<String> constraintIds = collectConstraintIds(task.getProjectId(), targetIds, contextSeqIds, task.getConstraintIds());
         ctx.addAllConstraintIds(constraintIds);
+        // Forecast checks are selected by rule-set instance. Keep legacy
+        // constraint_ids populated for older Analysis deployments.
+        memoryCache.listConstraints().stream()
+                .filter(c -> java.util.Objects.equals(task.getProjectId(), c.getProjectId()))
+                .filter(c -> c.getRuleSetId() != null && !c.getRuleSetId().isBlank())
+                .filter(c -> constraintExpansionResolver.expandConstraintIdsForContext(
+                        c, targetIds, contextSeqIds,
+                        task.getConstraintIds() != null && task.getConstraintIds().contains(c.getConstraintId()))
+                        .stream().anyMatch(constraintIds::contains))
+                .map(c -> ForecastRuleSetInstanceRef.newBuilder()
+                        .setRuleSetId(c.getRuleSetId())
+                        .setRuleInstanceId(c.getRuleInstanceId() == null ? "" : c.getRuleInstanceId())
+                        .build())
+                .distinct()
+                .forEach(ctx::addRuleSetInstances);
 
         ctx.setKnowledgeVersion(String.valueOf(System.currentTimeMillis()));
         return ctx.build();
