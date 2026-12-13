@@ -288,11 +288,11 @@ public class TimeseriesSemanticServiceImpl implements TimeseriesSemanticService 
                         : probe;
                 // ruleInstanceId 由服务端按设备自动生成，保证每个设备一个独立规则实例。
                 entity.setRuleSetId(ruleSetId);
-                entity.setRuleInstanceId(deviceToken(rule));
+                entity.setRuleInstanceId(deviceToken(projectId, rule));
                 if (materialize) {
                     entity.setVariableMapping(new LinkedHashMap<>(rule.variableMapping()));
                     if (member.getConstraintName() != null && !member.getConstraintName().isBlank()) {
-                        entity.setConstraintName(member.getConstraintName() + " [" + deviceToken(rule) + "]");
+                        entity.setConstraintName(member.getConstraintName() + " [" + deviceToken(projectId, rule) + "]");
                     }
                     entity.setOrGroupId(member.getOrGroupId());
                 }
@@ -334,14 +334,18 @@ public class TimeseriesSemanticServiceImpl implements TimeseriesSemanticService 
         return entity;
     }
 
-    /** 物化后每个设备一份规则：设备 ID 作为 Core 规则实例标识，避免跨设备 OR 合并。 */
-    private String deviceToken(ExpandedConstraintRule rule) {
+    /**
+     * 物化后每个设备一份规则：优先用可读的设备名作为 Core 规则实例标识，缺省回落到设备实体令牌/序列拼接，
+     * 避免跨设备 OR 合并。
+     */
+    private String deviceToken(String projectId, ExpandedConstraintRule rule) {
         if (rule == null) {
             return null;
         }
         String deviceId = rule.deviceId();
         if (deviceId != null && !deviceId.isBlank() && !"_default".equals(deviceId)) {
-            return deviceId;
+            String readable = readableDeviceName(projectId, rule.variableMapping());
+            return readable != null ? readable : deviceId;
         }
         String joined = rule.variableMapping().values().stream()
                 .filter(value -> value != null && !value.isBlank())
@@ -349,6 +353,22 @@ public class TimeseriesSemanticServiceImpl implements TimeseriesSemanticService 
                 .sorted()
                 .collect(Collectors.joining("_"));
         return joined.isEmpty() ? null : joined;
+    }
+
+    private String readableDeviceName(String projectId, Map<String, String> variableMapping) {
+        if (variableMapping == null || variableMapping.isEmpty()) {
+            return null;
+        }
+        for (String sequenceId : variableMapping.values()) {
+            if (sequenceId == null || sequenceId.isBlank()) {
+                continue;
+            }
+            TimeseriesInstanceConfig instance = memoryCache.getInstanceBySequenceId(projectId, sequenceId);
+            if (instance != null && instance.getDeviceName() != null && !instance.getDeviceName().isBlank()) {
+                return instance.getDeviceName().trim();
+            }
+        }
+        return null;
     }
 
     private String doSaveConstraint(ConstraintSaveRequest request) {
@@ -635,7 +655,7 @@ public class TimeseriesSemanticServiceImpl implements TimeseriesSemanticService 
             throw new BusinessException("named combination member must resolve to exactly one sequence mapping but got "
                     + rules.size() + ": " + constraint.getConstraintId());
         }
-        return deviceToken(rules.get(0));
+        return deviceToken(constraint.getProjectId(), rules.get(0));
     }
 
     private void validateIdentifierToken(String field, String value) {

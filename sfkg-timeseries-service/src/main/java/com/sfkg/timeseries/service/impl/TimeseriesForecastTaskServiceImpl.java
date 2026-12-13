@@ -21,11 +21,13 @@ import com.sfkg.timeseries.common.SemanticId;
 import com.sfkg.timeseries.dto.ForecastTaskSaveRequest;
 import com.sfkg.timeseries.dto.TaskQueryRequest;
 import com.sfkg.timeseries.dto.TaskStatusUpdateRequest;
+import com.sfkg.timeseries.entity.ConstraintRuleSetInstance;
 import com.sfkg.timeseries.entity.TimeseriesConstraint;
 import com.sfkg.timeseries.entity.TimeseriesForecastTask;
 import com.sfkg.timeseries.entity.TimeseriesInstanceConfig;
 import com.sfkg.timeseries.mapper.TimeseriesForecastTaskMapper;
 import com.sfkg.timeseries.service.TimeseriesForecastTaskService;
+import com.sfkg.timeseries.service.RuleInstanceMatcher;
 import com.sfkg.timeseries.vo.ForecastTaskVO;
 
 @Service
@@ -231,6 +233,23 @@ public class TimeseriesForecastTaskServiceImpl implements TimeseriesForecastTask
                 }
             }
         }
+        if (request.getRuleSetInstances() != null && !request.getRuleSetInstances().isEmpty()) {
+            cacheManager.ensureTableLoaded(CachedTable.CONSTRAINT);
+            List<TimeseriesConstraint> projectConstraints = memoryCache.listConstraints().stream()
+                    .filter(c -> Objects.equals(request.getProjectId(), c.getProjectId()))
+                    .toList();
+            for (ConstraintRuleSetInstance ref : request.getRuleSetInstances()) {
+                if (ref == null || ref.getRuleSetId() == null || ref.getRuleSetId().isBlank()) {
+                    throw new BusinessException("ruleSetId must not be empty in ruleSetInstances");
+                }
+                boolean exists = projectConstraints.stream().anyMatch(c -> RuleInstanceMatcher.matches(
+                        memoryCache, c, ref.getRuleSetId(), ref.getRuleInstanceId()));
+                if (!exists) {
+                    throw new BusinessException("rule set instance not found: "
+                            + ref.getRuleSetId() + "/" + RuleInstanceMatcher.normalize(ref.getRuleInstanceId()));
+                }
+            }
+        }
         if (request.getObservationWindowMs() != null && request.getObservationWindowMs() <= 0) {
             throw new BusinessException("observationWindowMs must be positive");
         }
@@ -340,6 +359,13 @@ public class TimeseriesForecastTaskServiceImpl implements TimeseriesForecastTask
         snapshot.setFeatureSequenceIds(source.getFeatureSequenceIds() == null
                 ? null : List.copyOf(source.getFeatureSequenceIds()));
         snapshot.setConstraintIds(source.getConstraintIds() == null ? null : List.copyOf(source.getConstraintIds()));
+        snapshot.setRuleSetInstances(source.getRuleSetInstances() == null ? null
+                : source.getRuleSetInstances().stream().map(ref -> {
+                    ConstraintRuleSetInstance copy = new ConstraintRuleSetInstance();
+                    copy.setRuleSetId(ref.getRuleSetId());
+                    copy.setRuleInstanceId(ref.getRuleInstanceId());
+                    return copy;
+                }).toList());
         return snapshot;
     }
 

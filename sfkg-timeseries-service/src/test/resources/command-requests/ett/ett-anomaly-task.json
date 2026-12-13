@@ -6,7 +6,6 @@
     "ETTh1_OT"
   ],
   "methods": [
-    "CONSTRAINT_CHECK",
     "DISCRETE_OUTLIER",
     "TREND_SHIFT",
     "CAUSAL_PATTERN"
@@ -15,8 +14,5 @@
   "contextLength": 96,
   "slideStepMs": 3600000,
   "minimumPoints": 200,
-  "constraintIds": [
-    "ett-ot-upper-limit"
-  ],
   "status": "ENABLE"
 }

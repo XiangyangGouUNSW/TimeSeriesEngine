@@ -7,6 +7,25 @@ export const REF_SOURCES = {
   category: { loader: (projectId) => api.queryCategories({ projectId }), idKey: 'categoryId', labelKey: 'categoryName' },
   instance: { loader: (projectId) => api.queryInstances({ projectId }), idKey: 'sequenceId', labelKey: 'instanceName' },
   constraint: { loader: (projectId) => api.queryConstraints({ projectId }), idKey: 'constraintId', labelKey: 'constraintName' },
+  // 规则实例：从当前项目约束里取 (ruleSetId, ruleInstanceId) 去重
+  ruleSetInstance: {
+    loader: async (projectId) => {
+      const res = await api.queryConstraints({ projectId })
+      const seen = new Set()
+      const list = []
+      for (const c of res.data || []) {
+        if (!c.ruleSetId) continue
+        const instanceId = c.ruleInstanceId || ''
+        const key = `${c.ruleSetId}::${instanceId}`
+        if (seen.has(key)) continue
+        seen.add(key)
+        list.push({ key, label: instanceId ? `${c.ruleSetId} / ${instanceId}` : c.ruleSetId })
+      }
+      return { data: list }
+    },
+    idKey: 'key',
+    labelKey: 'label',
+  },
   relation: { loader: (projectId) => api.queryRelations({ projectId }), idKey: 'relationId', labelKey: 'relationName' },
   event: { loader: (projectId) => api.queryEvents({ projectId }), idKey: 'eventId', labelKey: 'eventName' },
   anomalyTask: { loader: (projectId) => api.queryAnomalyTasks({ projectId }), idKey: 'taskId', labelKey: 'taskName' },

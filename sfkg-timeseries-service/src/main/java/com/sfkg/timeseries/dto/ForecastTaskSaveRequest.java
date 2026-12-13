@@ -1,6 +1,9 @@
 package com.sfkg.timeseries.dto;
 
 import java.util.List;
+
+import com.sfkg.timeseries.entity.ConstraintRuleSetInstance;
+
 import lombok.Data;
 
 @Data
@@ -15,6 +18,7 @@ public class ForecastTaskSaveRequest {
     private Long observationWindowMs;
     private Integer minimumPoints;
     private String modelKey;
+    private List<ConstraintRuleSetInstance> ruleSetInstances;
     private List<String> constraintIds;
     private String warningRule;
     private String status;

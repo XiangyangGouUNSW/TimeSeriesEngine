@@ -17,8 +17,11 @@
   "observationWindowMs": 8640000000,
   "minimumPoints": 20,
   "modelKey": "ett_ot_v1",
-  "constraintIds": [
-    "ett-ot-upper-limit"
+  "ruleSetInstances": [
+    {
+      "ruleSetId": "ett-ot-limit",
+      "ruleInstanceId": "ETT_transformer_1"
+    }
   ],
   "status": "ENABLE"
 }

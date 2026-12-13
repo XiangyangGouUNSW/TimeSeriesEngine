@@ -9,6 +9,7 @@ import java.util.Set;
 import org.springframework.stereotype.Component;
 
 import com.sfkg.timeseries.cache.TimeseriesMemoryCache;
+import com.sfkg.timeseries.entity.ConstraintRuleSetInstance;
 import com.sfkg.timeseries.entity.TimeseriesAnomalyTask;
 import com.sfkg.timeseries.entity.TimeseriesConstraint;
 import com.sfkg.timeseries.entity.TimeseriesForecastTask;
@@ -88,8 +89,28 @@ public class TimeseriesTaskContextResolver {
         Set<String> contextSeqIds = new HashSet<>(targetIds);
         contextSeqIds.addAll(resolveForecastFeatureIds(task));
         TimeseriesConstraint current = memoryCache.getConstraint(task.getProjectId(), constraintId).orElse(null);
+        if (referencesRuleSetInstance(task, current) || referencesRuleSetInstance(task, previousConstraint)) {
+            return true;
+        }
         return appliesToTaskContext(current, targetIds, contextSeqIds)
                 || appliesToTaskContext(previousConstraint, targetIds, contextSeqIds);
+    }
+
+    private boolean referencesRuleSetInstance(TimeseriesForecastTask task, TimeseriesConstraint constraint) {
+        if (task == null || constraint == null || task.getRuleSetInstances() == null
+                || task.getRuleSetInstances().isEmpty()) {
+            return false;
+        }
+        return task.getRuleSetInstances().stream()
+                .anyMatch(ref -> ref != null && sameRuleSetInstance(constraint, ref));
+    }
+
+    private boolean sameRuleSetInstance(TimeseriesConstraint constraint, ConstraintRuleSetInstance ref) {
+        if (constraint == null || ref == null) {
+            return false;
+        }
+        // 设备名与图谱实体令牌互认：调用方写 ETT_transformer_1 或写实体令牌均能命中
+        return RuleInstanceMatcher.matches(memoryCache, constraint, ref.getRuleSetId(), ref.getRuleInstanceId());
     }
 
     /**
@@ -186,24 +207,60 @@ public class TimeseriesTaskContextResolver {
         Set<String> contextSeqIds = new HashSet<>(targetIds);
         contextSeqIds.addAll(autoFeatures);
 
+        // 规则实例由前端显式指定（ruleSetId + ruleInstanceId），服务端只透传，不做实例展开
+        List<ConstraintRuleSetInstance> selectedInstances = task.getRuleSetInstances() == null ? List.of()
+                : task.getRuleSetInstances().stream()
+                        .filter(ref -> ref != null && ref.getRuleSetId() != null && !ref.getRuleSetId().isBlank())
+                        .toList();
+
         // constraint ids — expanded to the exact Core-side constraint_id values
         Set<String> constraintIds = collectConstraintIds(task.getProjectId(), targetIds, contextSeqIds, task.getConstraintIds());
-        ctx.addAllConstraintIds(constraintIds);
-        // Forecast checks are selected by rule-set instance. Keep legacy
-        // constraint_ids populated for older Analysis deployments.
-        memoryCache.listConstraints().stream()
-                .filter(c -> java.util.Objects.equals(task.getProjectId(), c.getProjectId()))
-                .filter(c -> c.getRuleSetId() != null && !c.getRuleSetId().isBlank())
-                .filter(c -> constraintExpansionResolver.expandConstraintIdsForContext(
-                        c, targetIds, contextSeqIds,
-                        task.getConstraintIds() != null && task.getConstraintIds().contains(c.getConstraintId()))
-                        .stream().anyMatch(constraintIds::contains))
-                .map(c -> ForecastRuleSetInstanceRef.newBuilder()
-                        .setRuleSetId(c.getRuleSetId())
-                        .setRuleInstanceId(c.getRuleInstanceId() == null ? "" : c.getRuleInstanceId())
-                        .build())
-                .distinct()
-                .forEach(ctx::addRuleSetInstances);
+        if (!selectedInstances.isEmpty()) {
+            // 旧通道对齐：只取「所选实例」下的约束，展开后并入 constraint_ids
+            List<ForecastRuleSetInstanceRef> canonicalRefs = new ArrayList<>();
+            for (ConstraintRuleSetInstance ref : selectedInstances) {
+                List<TimeseriesConstraint> matched = memoryCache.listConstraints().stream()
+                        .filter(c -> java.util.Objects.equals(task.getProjectId(), c.getProjectId()))
+                        .filter(c -> sameRuleSetInstance(c, ref))
+                        .toList();
+                matched.stream()
+                        .flatMap(c -> constraintExpansionResolver.expandConstraintIdsForContext(
+                                c, targetIds, contextSeqIds, true).stream())
+                        .forEach(constraintIds::add);
+                // 实例标识统一成约束上实际使用的 ruleInstanceId，保证与 Core 侧 clause key 一致
+                java.util.Set<String> tokens = matched.stream()
+                        .map(c -> RuleInstanceMatcher.normalize(c.getRuleInstanceId()))
+                        .filter(token -> !token.isEmpty())
+                        .collect(java.util.stream.Collectors.toCollection(java.util.LinkedHashSet::new));
+                if (tokens.isEmpty()) {
+                    tokens.add(RuleInstanceMatcher.normalize(ref.getRuleInstanceId()));
+                }
+                tokens.forEach(token -> canonicalRefs.add(ForecastRuleSetInstanceRef.newBuilder()
+                        .setRuleSetId(ref.getRuleSetId())
+                        .setRuleInstanceId(token)
+                        .build()));
+            }
+            canonicalRefs.stream().distinct().forEach(ctx::addRuleSetInstances);
+        } else {
+            // 兼容旧任务：未指定实例时，从 constraintIds 反查规则实例
+            ctx.addAllConstraintIds(constraintIds);
+            memoryCache.listConstraints().stream()
+                    .filter(c -> java.util.Objects.equals(task.getProjectId(), c.getProjectId()))
+                    .filter(c -> c.getRuleSetId() != null && !c.getRuleSetId().isBlank())
+                    .filter(c -> constraintExpansionResolver.expandConstraintIdsForContext(
+                            c, targetIds, contextSeqIds,
+                            task.getConstraintIds() != null && task.getConstraintIds().contains(c.getConstraintId()))
+                            .stream().anyMatch(constraintIds::contains))
+                    .map(c -> ForecastRuleSetInstanceRef.newBuilder()
+                            .setRuleSetId(c.getRuleSetId())
+                            .setRuleInstanceId(c.getRuleInstanceId() == null ? "" : c.getRuleInstanceId())
+                            .build())
+                    .distinct()
+                    .forEach(ctx::addRuleSetInstances);
+        }
+        if (!selectedInstances.isEmpty()) {
+            ctx.addAllConstraintIds(constraintIds);
+        }
 
         ctx.setKnowledgeVersion(String.valueOf(System.currentTimeMillis()));
         return ctx.build();

@@ -16,6 +16,7 @@ public class TimeseriesForecastTask {
     private Long observationWindowMs;
     private Integer minimumPoints;
     private String modelKey;
+    private List<ConstraintRuleSetInstance> ruleSetInstances;
     private List<String> constraintIds;
     private String warningRule;
     private String status;

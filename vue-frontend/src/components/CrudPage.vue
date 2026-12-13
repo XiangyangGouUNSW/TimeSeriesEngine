@@ -210,6 +210,17 @@ function buildPayload(fields, src) {
     if (f.type === 'array' || f.type === 'refs') {
       v = String(v).split(/[\s,，;]+/).map((s) => s.trim()).filter(Boolean)
       if (!v.length) continue
+      // 形如 ruleSetId::ruleInstanceId 的组合值 → 对象数组
+      if (f.type === 'refs' && Array.isArray(f.pairKeys)) {
+        v = v.map((token) => {
+          const parts = String(token).split('::')
+          const item = {}
+          f.pairKeys.forEach((key, idx) => {
+            item[key] = parts[idx] === undefined ? '' : parts[idx]
+          })
+          return item
+        })
+      }
     } else if (f.type === 'number') {
       v = Number(v)
       if (Number.isNaN(v)) continue
@@ -400,7 +411,11 @@ function fillFromRow(row) {
   for (const f of props.config.fields || []) {
     const v = row[f.name]
     if (v === undefined || v === null) continue
-    if (f.type === 'array' || f.type === 'refs') form[f.name] = Array.isArray(v) ? v.join(', ') : v
+    if (f.type === 'refs' && Array.isArray(f.pairKeys) && Array.isArray(v)) {
+      form[f.name] = v
+        .map((item) => f.pairKeys.map((key) => (item && item[key] !== undefined ? item[key] : '')).join('::'))
+        .join(', ')
+    } else if (f.type === 'array' || f.type === 'refs') form[f.name] = Array.isArray(v) ? v.join(', ') : v
     else if (f.type === 'terms') {
       // 回填：既有 terms 行，也把 variableMapping 合并成行（避免丢失旧数据的映射）
       const list = Array.isArray(v) ? v.map((t) => ({ ...t })) : []

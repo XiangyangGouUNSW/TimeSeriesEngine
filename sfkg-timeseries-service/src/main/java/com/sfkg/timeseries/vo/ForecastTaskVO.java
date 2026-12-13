@@ -2,6 +2,9 @@ package com.sfkg.timeseries.vo;
 
 import java.time.LocalDateTime;
 import java.util.List;
+
+import com.sfkg.timeseries.entity.ConstraintRuleSetInstance;
+
 import lombok.Data;
 
 @Data
@@ -17,6 +20,7 @@ public class ForecastTaskVO {
     private Integer minimumPoints;
     private String modelKey;
     private List<String> constraintIds;
+    private List<ConstraintRuleSetInstance> ruleSetInstances;
     private String warningRule;
     private String status;
     private LocalDateTime createTime;
