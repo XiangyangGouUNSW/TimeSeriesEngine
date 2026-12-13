@@ -2025,33 +2025,74 @@ IngestPipelineResult TimeseriesCoreGrpcService::processHotIngest(
     return guardedCall("checkConstraints", response, [&] {
         const auto project_id = projectFor(request->project_id());
         response->set_project_id(project_id);
-        if (request->constraint_ids().empty()) {
+        if (request->constraint_ids().empty() &&
+            request->rule_set_instances().empty()) {
             conversion::toProto(
-                internal::invalidArgument("constraint_ids must not be empty"),
+                internal::invalidArgument(
+                    "constraint_ids or rule_set_instances must not be empty"),
                 response->mutable_operation());
             return ::grpc::Status::OK;
         }
-        const std::vector<std::string> constraint_ids(
-            request->constraint_ids().begin(), request->constraint_ids().end());
-        const auto lookup = config_registry_.lookupConstraints(
-            project_id, constraint_ids);
-        if (!lookup.missing_ids.empty() || !lookup.disabled_ids.empty()) {
-            std::ostringstream message;
-            message << "requested constraints are not all enabled";
-            if (!lookup.missing_ids.empty()) {
-                message << "; missing=["
-                        << joinConstraintIds(lookup.missing_ids) << "]";
+        std::vector<ConstraintRule> rules;
+        if (!request->rule_set_instances().empty()) {
+            const auto registered = config_registry_.allEnabledConstraints(project_id);
+            for (const auto& scope : request->rule_set_instances()) {
+                if (scope.rule_set_id().empty()) {
+                    conversion::toProto(
+                        internal::invalidArgument("rule_set_id must not be empty"),
+                        response->mutable_operation());
+                    return ::grpc::Status::OK;
+                }
+                bool matched_scope = false;
+                for (const auto& rule : registered) {
+                    if (rule.rule_set_id != scope.rule_set_id() ||
+                        (!scope.rule_instance_id().empty() &&
+                         rule.rule_instance_id != scope.rule_instance_id())) {
+                        continue;
+                    }
+                    matched_scope = true;
+                    rules.push_back(rule);
+                }
+                if (!matched_scope) {
+                    conversion::toProto(
+                        failedPrecondition(
+                            "no enabled constraints for rule set instance: " +
+                            scope.rule_set_id() + "/" + scope.rule_instance_id()),
+                        response->mutable_operation());
+                    return ::grpc::Status::OK;
+                }
+                *response->add_rule_set_instances() = scope;
             }
-            if (!lookup.disabled_ids.empty()) {
-                message << "; disabled=["
-                        << joinConstraintIds(lookup.disabled_ids) << "]";
+            std::sort(rules.begin(), rules.end(), [](const auto& lhs, const auto& rhs) {
+                return lhs.constraint_id < rhs.constraint_id;
+            });
+            rules.erase(std::unique(rules.begin(), rules.end(), [](const auto& lhs, const auto& rhs) {
+                return lhs.project_id == rhs.project_id &&
+                    lhs.constraint_id == rhs.constraint_id;
+            }), rules.end());
+        } else {
+            const std::vector<std::string> constraint_ids(
+                request->constraint_ids().begin(), request->constraint_ids().end());
+            const auto lookup = config_registry_.lookupConstraints(
+                project_id, constraint_ids);
+            if (!lookup.missing_ids.empty() || !lookup.disabled_ids.empty()) {
+                std::ostringstream message;
+                message << "requested constraints are not all enabled";
+                if (!lookup.missing_ids.empty()) {
+                    message << "; missing=["
+                            << joinConstraintIds(lookup.missing_ids) << "]";
+                }
+                if (!lookup.disabled_ids.empty()) {
+                    message << "; disabled=["
+                            << joinConstraintIds(lookup.disabled_ids) << "]";
+                }
+                conversion::toProto(
+                    failedPrecondition(message.str()),
+                    response->mutable_operation());
+                return ::grpc::Status::OK;
             }
-            conversion::toProto(
-                failedPrecondition(message.str()),
-                response->mutable_operation());
-            return ::grpc::Status::OK;
+            rules = lookup.enabled_rules;
         }
-        const auto& rules = lookup.enabled_rules;
 
         std::string error;
         if (request->source_case() ==
