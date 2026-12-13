@@ -93,6 +93,7 @@ class StubCore:
         self._n = len(next(iter(data.values())))
         self.check_calls = 0
         self.last_rule_set_instances = None
+        self.last_window_data = None
 
     def _times(self):
         return [self._t0 + i * self._step for i in range(self._n)]
@@ -125,10 +126,11 @@ class StubCore:
         ts, rows = raw_points_to_aligned(self._points(ids, idx), ids)
         return AlignedWindow(timestamps_ms=ts, sequence_ids=ids, values=rows)
 
-    def check_constraints(self, constraint_ids, aligned_data=None, project_id="",
+    def check_constraints(self, constraint_ids, window_data=None, project_id="",
                           rule_set_instances=None):
         self.check_calls += 1
         self.last_rule_set_instances = rule_set_instances
+        self.last_window_data = window_data
         return True, []
 
 
@@ -268,6 +270,18 @@ def test_rule_set_scope_conversion() -> None:
     assert refs[0].rule_set_id == "rs-1" and refs[0].rule_instance_id == "ri-1", \
         f"字段值应原样保留：{refs[0]}"
     _ok("analysis 类型 → core 类型转换正确、字段保留")
+    wd = core.last_window_data
+    assert wd is not None and isinstance(wd, cpb.WindowData), \
+        f"约束检查应收到 WindowData 原始点：{type(wd)}"
+    assert len(wd.sequences) == 1 and wd.sequences[0].sequence_id == "OT", \
+        "应只含目标序列 OT 的原始点"
+    assert len(wd.sequences[0].points) == HORIZON, \
+        f"预测点应全部打包：{len(wd.sequences[0].points)} vs {HORIZON}"
+    ts = [p.time for p in wd.sequences[0].points]
+    assert all(a < b for a, b in zip(ts, ts[1:])), "时间戳应严格递增"
+    vals = [p.value.double_value for p in wd.sequences[0].points]
+    assert all(np.isfinite(v) for v in vals), "预测值应全有限"
+    _ok("预测值以 WindowData 原始点发送（支持 C 端窗口聚合规则）")
 
 
 def test_data_not_ready() -> None:

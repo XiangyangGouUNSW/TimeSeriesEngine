@@ -242,7 +242,7 @@ class AnalysisEngine:
             rule_set_instances = list(task.semantic_context.rule_set_instances)
             logger.info("[engine] 任务 %s 收到的 rule_set_instances=%s legacy_constraint_ids=%s",
                         task.task_id, rule_set_instances, constraint_ids)
-            aligned = self._build_aligned(target, out_ts, preds)
+            window = self._build_window(target, out_ts, preds)
             _t = time.perf_counter()
             # analysis proto 的 ForecastRuleSetInstanceRef 与 core proto 的
             # RuleSetInstanceRef 形状相同但类不同——转成 core 类型再给 C。
@@ -250,7 +250,7 @@ class AnalysisEngine:
                 rule_set_id=r.rule_set_id, rule_instance_id=r.rule_instance_id)
                 for r in rule_set_instances]
             satisfied, violations = self.core.check_constraints(
-                constraint_ids, aligned_data=aligned,
+                constraint_ids, window_data=window,
                 project_id=task.project_id,
                 rule_set_instances=core_refs)
             check_ms = (time.perf_counter() - _t) * 1e3
@@ -1280,18 +1280,20 @@ class AnalysisEngine:
             timestamps_ms=timestamps or [], sequence_ids=sequence_ids or [],
             values=values or [], risk_findings=[], model_version=model_version)
 
-    def _build_aligned(self, target: str, timestamps: list[int],
-                       preds: list[float]) -> cpb.AlignedWindowData:
-        """把预测值包成 C 端认识的 AlignedWindowData（供 checkConstraints）。"""
-        samples = [
-            cpb.AlignedSample(time=t, values=[
-                cpb.AlignedValue(sequence_id=target,
-                                 value=cpb.TimeseriesValue(double_value=v))
-            ])
-            for t, v in zip(timestamps, preds)
-        ]
-        return cpb.AlignedWindowData(
+    def _build_window(self, target: str, timestamps: list[int],
+                      preds: list[float]) -> cpb.WindowData:
+        """把预测值包成 C 端认识的 WindowData（原始点，供 checkConstraints）。
+
+        用原始点而不是 AlignedWindowData：C 的窗口聚合规则（AVERAGE/MAX/MIN）
+        需要原始窗口统计量，无法从对齐后的单点样本求值（C 会拒绝
+        "window aggregate rules require raw window statistics"）。
+        """
+        return cpb.WindowData(
             window_start_time=timestamps[0] if timestamps else 0,
             window_end_time=timestamps[-1] if timestamps else 0,
-            samples=samples,
+            sequences=[cpb.SequenceWindow(
+                sequence_id=target,
+                points=[cpb.TimeValuePoint(
+                    time=t, value=cpb.TimeseriesValue(double_value=v))
+                    for t, v in zip(timestamps, preds)])],
         )

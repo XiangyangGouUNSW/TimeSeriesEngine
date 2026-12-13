@@ -236,18 +236,19 @@ class GrpcCoreDataClient(CoreDataClient):
 
     def check_constraints(
         self, constraint_ids: list[str] | None,
-        aligned_data: pb.AlignedWindowData,
+        window_data: pb.WindowData,
         project_id: str = "",
         rule_set_instances: list[pb.RuleSetInstanceRef] | None = None,
     ) -> tuple[bool, list[pb.ConstraintViolation]]:
         """调 C 的 checkConstraints 检查预测值是否违反约束（仅预测预警用）。
 
-        aligned_data: 把预测值包成 AlignedWindowData（P 端 _build_aligned 生成），
-        C 检查这些未来值是否会违反约束。返回 (satisfied, violations)。
+        window_data: 把预测值包成 WindowData 原始点（P 端 _build_window 生成），
+        C 检查这些未来值是否会违反约束；用原始点而非 AlignedWindowData 是因为
+        C 的窗口聚合规则需要原始窗口统计量。返回 (satisfied, violations)。
         实时约束检查已迁 C（C 自执行、违规 C 直接写 S），不再有 window_query 分支。
         """
         request = pb.CheckConstraintsRequest(
-            constraint_ids=list(constraint_ids or []), aligned_data=aligned_data,
+            constraint_ids=list(constraint_ids or []), window_data=window_data,
             project_id=project_id,
             rule_set_instances=list(rule_set_instances or []))
         resp = self._call(self._stub.checkConstraints, request)
