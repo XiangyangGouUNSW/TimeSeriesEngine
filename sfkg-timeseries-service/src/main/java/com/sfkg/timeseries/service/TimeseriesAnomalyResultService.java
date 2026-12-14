@@ -10,4 +10,6 @@ public interface TimeseriesAnomalyResultService {
     AnomalyResultVO handleAnomalyResult(Object rawResult);
 
     String createAnomalyEvent(AnomalyResultVO result);
+
+    boolean isDuplicateEvent(AnomalyResultVO result);
 }

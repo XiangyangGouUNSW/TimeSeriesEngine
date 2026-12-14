@@ -3,6 +3,8 @@ package com.sfkg.timeseries.service.impl;
 import java.time.LocalDateTime;
 import java.util.List;
 import java.util.Set;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.stream.Collectors;
 
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -30,6 +32,14 @@ public class TimeseriesAnomalyResultServiceImpl implements TimeseriesAnomalyResu
     private final AnomalyGrpcClient anomalyGrpcClient;
     private final TimeseriesCacheManager cacheManager;
 
+    /**
+     * 跨轮去重索引：key = project|taskId|排序后的 sequenceIds|eventTime → 首次创建的 eventId。
+     * P 端每轮都会重新报同一批命中的点，这里只允许首次那一轮落库/投影。
+     */
+    private final ConcurrentHashMap<String, String> eventKeyIndex = new ConcurrentHashMap<>();
+    private volatile boolean eventIndexSeeded;
+    private final Object eventIndexLock = new Object();
+
     public TimeseriesAnomalyResultServiceImpl(
             TimeseriesEventMapper eventMapper,
             TimeseriesMemoryCache memoryCache,
@@ -50,6 +60,74 @@ public class TimeseriesAnomalyResultServiceImpl implements TimeseriesAnomalyResu
     @Override
     public AnomalyResultVO handleAnomalyResult(Object rawResult) {
         return new AnomalyResultVO();
+    }
+
+    @Override
+    public boolean isDuplicateEvent(AnomalyResultVO result) {
+        if (result == null) {
+            return false;
+        }
+        seedEventIndex();
+        List<String> seqIds = result.getSequenceIds() != null && !result.getSequenceIds().isEmpty()
+                ? result.getSequenceIds()
+                : (result.getSequenceId() != null ? List.of(result.getSequenceId()) : List.of());
+        String key = dedupKey(result.getProjectId(), result.getTaskId(), seqIds, result.getEventTime());
+        if (key == null) {
+            return false;
+        }
+        String existingEventId = eventKeyIndex.get(key);
+        if (existingEventId == null) {
+            return false;
+        }
+        // 事件可能已被 clear_data / 手工清理掉：索引回退成"不存在"，允许重新创建
+        if (memoryCache.getEvent(result.getProjectId(), existingEventId).isPresent()) {
+            return true;
+        }
+        eventKeyIndex.remove(key, existingEventId);
+        LOGGER.info("anomaly event dedup key dropped (event no longer exists): key={} eventId={}",
+                key, existingEventId);
+        return false;
+    }
+
+    /**
+     * 跨轮去重 key：project + taskId + 排序后的 sequenceIds + eventTime。
+     * taskId / eventTime 缺失时不参与去重（返回 null）。
+     */
+    private String dedupKey(String projectId, String taskId, List<String> sequenceIds,
+            LocalDateTime eventTime) {
+        if (taskId == null || eventTime == null) {
+            return null;
+        }
+        String seqs = sequenceIds == null ? "" : sequenceIds.stream()
+                .filter(seq -> seq != null && !seq.isBlank())
+                .sorted()
+                .collect(Collectors.joining(","));
+        return projectId + "|" + taskId + "|" + seqs + "|" + eventTime;
+    }
+
+    private void seedEventIndex() {
+        if (eventIndexSeeded) {
+            return;
+        }
+        synchronized (eventIndexLock) {
+            if (eventIndexSeeded) {
+                return;
+            }
+            try {
+                cacheManager.ensureTableLoaded(CachedTable.EVENT);
+                for (TimeseriesEvent existing : memoryCache.listEvents()) {
+                    String key = dedupKey(existing.getProjectId(), existing.getTaskId(),
+                            existing.getRelatedSequences(), existing.getEventTime());
+                    if (key != null) {
+                        eventKeyIndex.putIfAbsent(key, existing.getEventId());
+                    }
+                }
+                LOGGER.info("anomaly event dedup index seeded: {} keys", eventKeyIndex.size());
+            } catch (RuntimeException ex) {
+                LOGGER.warn("anomaly event dedup index seed failed: {}", ex.getMessage());
+            }
+            eventIndexSeeded = true;
+        }
     }
 
     @Override
@@ -88,6 +166,23 @@ public class TimeseriesAnomalyResultServiceImpl implements TimeseriesAnomalyResu
         LocalDateTime now = LocalDateTime.now();
         event.setCreateTime(now);
         event.setUpdateTime(now);
+
+        // 跨轮去重：同一 task + 序列 + 事件时间只允许首次那一轮落库/投影
+        seedEventIndex();
+        String dedupKey = dedupKey(event.getProjectId(), event.getTaskId(),
+                event.getRelatedSequences(), event.getEventTime());
+        if (dedupKey != null) {
+            String existingEventId = eventKeyIndex.putIfAbsent(dedupKey, eventId);
+            if (existingEventId != null) {
+                // 索引里还有旧记录，但事件已被清理 → 视为可重新创建
+                if (memoryCache.getEvent(event.getProjectId(), existingEventId).isPresent()) {
+                    LOGGER.info("duplicate anomaly event skipped by dedup: taskId={} seqs={} eventTime={} existing={}",
+                            event.getTaskId(), event.getRelatedSequences(), event.getEventTime(), existingEventId);
+                    return existingEventId;
+                }
+                eventKeyIndex.put(dedupKey, eventId);
+            }
+        }
 
         // idempotent: skip if event already exists
         memoryCache.computeEvent(event.getProjectId(), eventId, existing -> {

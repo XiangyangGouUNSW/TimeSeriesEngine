@@ -74,32 +74,44 @@ public class AnomalyResultReceiverGrpcService
             cacheManager.ensureTableLoaded(CachedTable.ANOMALY_RESULT);
 
             TimeseriesAnomalyResult entity = toEntity(request);
+
+            // Create an event only for a newly received business result.
+            AnomalyResultVO vo = new AnomalyResultVO();
+            vo.setProjectId(entity.getProjectId());
+            vo.setResultId(entity.getResultId());
+            vo.setTaskId(entity.getTaskId());
+            vo.setSequenceIds(entity.getSequenceIds());
+            vo.setSequenceId(entity.getSequenceIds() != null && !entity.getSequenceIds().isEmpty()
+                    ? String.join(",", entity.getSequenceIds()) : null);
+            vo.setAnomalyLevel(entity.getSeverity());
+            vo.setEventType(entity.getEventType());
+            vo.setEventTime(entity.getEventTime());
+            vo.setSource(entity.getSource());
+            vo.setValues(entity.getValues());
+            vo.setRuleSetId(emptyToNull(request.getRuleSetId()));
+            vo.setRuleInstanceId(emptyToNull(request.getRuleInstanceId()));
+            if (entity.getTaskId() != null) {
+                cacheManager.ensureTableLoaded(CachedTable.ANOMALY_TASK);
+                memoryCache.getAnomalyTask(entity.getProjectId(), entity.getTaskId())
+                        .ifPresent(task -> vo.setConstraintIds(task.getConstraintIds()));
+            }
+
+            // 跨轮去重：P 端每轮都会重报同一批命中点，同 (taskId, sequenceId, eventTime)
+            // 只保留首轮，避免结果表和图谱事件节点被重复写入。
+            if (anomalyResultService.isDuplicateEvent(vo)) {
+                LOG.info("gRPC receiveAnomalyResult duplicate skipped: taskId={} seqs={} eventTime={}",
+                        entity.getTaskId(), entity.getSequenceIds(), entity.getEventTime());
+                responseObserver.onNext(Empty.getDefaultInstance());
+                responseObserver.onCompleted();
+                return;
+            }
+
             boolean duplicate = memoryCache.getAnomalyResult(entity.getProjectId(), entity.getResultId())
                     .isPresent();
             anomalyResultMapper.insert(entity);
             memoryCache.putAnomalyResult(entity);
 
             if (!duplicate) {
-                // Create an event only for a newly received business result.
-                AnomalyResultVO vo = new AnomalyResultVO();
-                vo.setProjectId(entity.getProjectId());
-                vo.setResultId(entity.getResultId());
-                vo.setTaskId(entity.getTaskId());
-                vo.setSequenceIds(entity.getSequenceIds());
-                vo.setSequenceId(entity.getSequenceIds() != null && !entity.getSequenceIds().isEmpty()
-                        ? String.join(",", entity.getSequenceIds()) : null);
-                vo.setAnomalyLevel(entity.getSeverity());
-                vo.setEventType(entity.getEventType());
-                vo.setEventTime(entity.getEventTime());
-                vo.setSource(entity.getSource());
-                vo.setValues(entity.getValues());
-                vo.setRuleSetId(emptyToNull(request.getRuleSetId()));
-                vo.setRuleInstanceId(emptyToNull(request.getRuleInstanceId()));
-                if (entity.getTaskId() != null) {
-                    cacheManager.ensureTableLoaded(CachedTable.ANOMALY_TASK);
-                    memoryCache.getAnomalyTask(entity.getProjectId(), entity.getTaskId())
-                            .ifPresent(task -> vo.setConstraintIds(task.getConstraintIds()));
-                }
                 anomalyResultService.createAnomalyEvent(vo);
             }
 

@@ -35,51 +35,51 @@ const jsonText = ref('')
 const editing = ref(false)
 const detailModalVisible = ref(false)
 const detailData = ref(null)
-const drillRule = ref('') // 聚合视图下钻的规则组
+const selectedGroup = ref(null) // 约束组视图下钻选中的约束组
 
-// 列表聚合：config.aggregateBy 指定聚合键时，先按规则组汇总，点行后下钻到成员约束
+// 约束组视图：接口直接返回以约束组为单位的列表，点组行下钻查看组内成员约束
 const displayRows = computed(() => {
-  const by = props.config.aggregateBy
-  if (!by) return rows.value
-  if (drillRule.value) {
-    return rows.value.filter((row) => (row[by] || '') === drillRule.value)
-  }
-  const groups = new Map()
-  for (const row of rows.value) {
-    const key = row[by] && String(row[by]).trim() ? row[by] : '__ungrouped__'
-    if (!groups.has(key)) groups.set(key, [])
-    groups.get(key).push(row)
-  }
-  return Array.from(groups.entries()).map(([key, items]) => ({
-    __groupKey: key,
-    [by]: key === '__ungrouped__' ? '(未分组)' : key,
-    projectId: items[0]?.projectId || '',
-    memberCount: items.length,
-    instanceCount: new Set(items.map((item) => item.ruleInstanceId).filter(Boolean)).size,
-    constraints: items.map((item) => item.constraintId).join(', '),
-    effectiveStatus: items.every((item) => item.effectiveStatus === 'ENABLE')
-      ? 'ENABLE'
-      : items.every((item) => item.effectiveStatus === 'DISABLE')
-        ? 'DISABLE'
-        : 'MIXED',
-  }))
+  if (!props.config.grouped) return rows.value
+  if (selectedGroup.value) return selectedGroup.value[props.config.memberField || 'constraints'] || []
+  return rows.value
 })
 
 const activeColumns = computed(() =>
-  drillRule.value ? props.config.memberColumns || props.config.columns : props.config.columns,
+  selectedGroup.value ? props.config.memberColumns || props.config.columns : props.config.columns,
 )
 
+function groupKeyOf(row) {
+  return `${row.ruleSetId || ''}::${row.ruleInstanceId || ''}`
+}
+
+function syncSelectedGroup() {
+  if (!props.config.grouped || !selectedGroup.value) return
+  const key = groupKeyOf(selectedGroup.value)
+  selectedGroup.value = rows.value.find((row) => groupKeyOf(row) === key) || null
+}
+
 function rowClick(row) {
-  if (props.config.aggregateBy && !drillRule.value) {
-    drillRule.value = row.__groupKey
+  if (props.config.grouped && !selectedGroup.value) {
+    selectedGroup.value = row
     editing.value = false
+    // 顺带回填状态更新表单的约束组标识，便于按组禁用/启用
+    if (props.config.statusUpdate) {
+      statusForm.ruleSetId = row.ruleSetId || ''
+      statusForm.ruleInstanceId = row.ruleInstanceId || ''
+      statusForm.id = ''
+    }
     return
   }
   fillFromRow(row)
+  if (props.config.statusUpdate && row[props.config.statusUpdate.idField]) {
+    statusForm.id = row[props.config.statusUpdate.idField]
+    statusForm.ruleSetId = ''
+    statusForm.ruleInstanceId = ''
+  }
 }
 
-function backToRules() {
-  drillRule.value = ''
+function backToGroups() {
+  selectedGroup.value = null
   editing.value = false
 }
 
@@ -171,6 +171,7 @@ watch(
     jsonMode.value = false
     jsonText.value = ''
     editing.value = false
+    selectedGroup.value = null
     initFormDefaults()
     const projectId = projectContext.currentProjectId.value
     if ((props.config.fields || []).some((field) => field.name === 'projectId')) {
@@ -310,21 +311,26 @@ async function update() {
   }
 }
 
+// 查询地址：约束页用「约束组查询」返回以约束组为单位的列表，其余页面默认 /query
+const queryPath = computed(() => props.config.queryPath || '/query')
+
 async function loadAll() {
   const projectId = projectContext.currentProjectId.value
   if (!projectId) {
     rows.value = []
     return
   }
-  const res = await run('post', `${base.value}/query`, { projectId })
+  const res = await run('post', `${base.value}${queryPath.value}`, { projectId })
   rows.value = (res && res.data) || []
+  syncSelectedGroup()
 }
 
 async function doQuery() {
   const payload = scopePayload(buildPayload(props.config.queryFields || [], query))
   if (payload === null) return
-  const res = await run('post', `${base.value}/query`, payload)
+  const res = await run('post', `${base.value}${queryPath.value}`, payload)
   rows.value = (res && res.data) || []
+  syncSelectedGroup()
 }
 
 function scopePayload(payload) {
@@ -338,11 +344,21 @@ function scopePayload(payload) {
 
 async function doStatus() {
   const su = props.config.statusUpdate
-  if (!statusForm.id) {
-    toastError(`请先填写 ${su.idField}`)
+  const ruleSetId = statusForm.ruleSetId ? String(statusForm.ruleSetId).trim() : ''
+  const ruleInstanceId = statusForm.ruleInstanceId ? String(statusForm.ruleInstanceId).trim() : ''
+  // 按约束组更新（ruleSetId + ruleInstanceId）优先于按单条 constraintId 更新
+  if (ruleSetId || ruleInstanceId) {
+    if (!ruleSetId || !ruleInstanceId) {
+      toastError('按约束组更新时需同时填写 ruleSetId 和 ruleInstanceId')
+      return
+    }
+  } else if (!statusForm.id) {
+    toastError(`请先填写 ${su.idField}，或填写 ruleSetId + ruleInstanceId 按约束组更新`)
     return
   }
-  const payload = { [su.idField]: statusForm.id }
+  const payload = ruleSetId
+    ? { ruleSetId, ruleInstanceId }
+    : { [su.idField]: statusForm.id }
   if (statusForm.projectId) payload.projectId = statusForm.projectId
   for (const f of su.fields) {
     const v = statusForm[f.name]
@@ -468,9 +484,14 @@ watch(
     if ((props.config.queryFields || []).some((field) => field.name === 'projectId')) {
       query.projectId = projectId
     }
-    if (props.config.statusUpdate) statusForm.projectId = projectId
+    if (props.config.statusUpdate) {
+      statusForm.projectId = projectId
+      statusForm.id = ''
+      statusForm.ruleSetId = ''
+      statusForm.ruleInstanceId = ''
+    }
     rows.value = []
-    drillRule.value = ''
+    selectedGroup.value = null
     editing.value = false
     loadAll()
     loadRefOptions()
@@ -555,7 +576,7 @@ async function onBatchCreated() {
             <input v-model="statusForm.projectId" placeholder="留空 = 默认项目" />
           </div>
           <div class="field">
-            <label>{{ config.statusUpdate.idField }} *</label>
+            <label>{{ config.statusUpdate.idField }}</label>
             <RefInput
               :field="{ name: 'statusId', placeholder: '按子串匹配，从已有实体中选择' }"
               :options="refOptions[config.statusUpdate.refType] || []"
@@ -570,13 +591,14 @@ async function onBatchCreated() {
             v-model="statusForm[f.name]"
           />
         </div>
+        <small v-if="config.statusUpdate.hint" style="color: #9aa5b1">{{ config.statusUpdate.hint }}</small>
         <div class="actions">
           <button class="primary" :disabled="loading" @click="doStatus">更新状态</button>
         </div>
       </div>
 
       <div class="card">
-        <h3>条件查询 (POST {{ base }}/query)</h3>
+        <h3>条件查询 (POST {{ base }}{{ queryPath }})</h3>
         <div class="grid">
           <FieldInput
             v-for="f in config.queryFields || []"
@@ -594,11 +616,13 @@ async function onBatchCreated() {
 
       <div class="card">
         <h3>
-          列表（共 {{ displayRows.length }} 条{{ config.aggregateBy ? (drillRule ? '约束' : '规则') : '' }}）
+          列表（共 {{ displayRows.length }} 条{{ config.grouped ? (selectedGroup ? '约束' : '约束组') : '' }}）
         </h3>
-        <div v-if="drillRule" class="actions" style="margin-bottom: 8px; align-items: center">
-          <button @click="backToRules">← 返回规则列表</button>
-          <span style="color: #9aa5b1; font-size: 12px">规则组：{{ drillRule }}（{{ displayRows.length }} 条约束）</span>
+        <div v-if="selectedGroup" class="actions" style="margin-bottom: 8px; align-items: center">
+          <button @click="backToGroups">← 返回约束组列表</button>
+          <span style="color: #9aa5b1; font-size: 12px">
+            约束组：{{ selectedGroup.ruleSetId }} / {{ selectedGroup.ruleInstanceId }}（{{ displayRows.length }} 条约束）
+          </span>
         </div>
         <div v-if="!displayRows.length" class="empty">暂无数据</div>
         <table v-else>

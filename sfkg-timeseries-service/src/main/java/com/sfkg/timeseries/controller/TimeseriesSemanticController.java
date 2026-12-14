@@ -15,6 +15,7 @@ import com.sfkg.timeseries.dto.RelationSaveRequest;
 import com.sfkg.timeseries.dto.RelationStatusUpdateRequest;
 import com.sfkg.timeseries.service.TimeseriesSemanticService;
 import com.sfkg.timeseries.vo.CategoryVO;
+import com.sfkg.timeseries.vo.ConstraintGroupVO;
 import com.sfkg.timeseries.vo.ConstraintVO;
 import com.sfkg.timeseries.vo.RelationVO;
 import java.util.List;
@@ -77,6 +78,12 @@ public class TimeseriesSemanticController {
     public ApiResult<List<ConstraintVO>> listConstraintsByJson(@RequestBody ConstraintQueryRequest request) {
         List<ConstraintVO> data = semanticService.listConstraints(request);
         return returnSuccess("semantic constraint query success", data);
+    }
+
+    @PostMapping(value = "/constraints/groups/query", consumes = MediaType.APPLICATION_JSON_VALUE, produces = MediaType.APPLICATION_JSON_VALUE)
+    public ApiResult<List<ConstraintGroupVO>> listConstraintGroupsByJson(@RequestBody ConstraintQueryRequest request) {
+        List<ConstraintGroupVO> data = semanticService.listConstraintGroups(request);
+        return returnSuccess("semantic constraint group query success", data);
     }
 
     @PostMapping(value = "/constraints", consumes = MediaType.APPLICATION_JSON_VALUE, produces = MediaType.APPLICATION_JSON_VALUE)

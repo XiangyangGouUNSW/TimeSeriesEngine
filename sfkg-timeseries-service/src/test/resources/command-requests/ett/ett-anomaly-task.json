@@ -7,7 +7,6 @@
   ],
   "methods": [
     "DISCRETE_OUTLIER",
-    "TREND_SHIFT",
     "CAUSAL_PATTERN"
   ],
   "warningRule": "HIGH",

@@ -57,7 +57,7 @@ timeseries:
     role-permission-file: ${TIMESERIES_AUTH_ROLE_PERMISSION_FILE:classpath:role-permission-mappings.json}
   grpc:
     core-enabled: ${TIMESERIES_CORE_GRPC_ENABLED:true}
-    analysis-enabled: ${TIMESERIES_ANALYSIS_GRPC_ENABLED:false}
+    analysis-enabled: ${TIMESERIES_ANALYSIS_GRPC_ENABLED:true}
     server-port: ${TIMESERIES_GRPC_SERVER_PORT:9105}
     analysis-receiver-port: ${TIMESERIES_GRPC_ANALYSIS_RECEIVER_PORT:9106}
     core-address: ${TIMESERIES_CORE_GRPC_ADDRESS:localhost:50051}
@@ -72,7 +72,7 @@ timeseries:
   # ── Ingest buffer-pool (hash-partitioned async pipeline) ─────────
   ingest:
     sender-threads: ${INGEST_SENDER_THREADS:1}               # Sender 线程数 (seq_id hash % N)
-    batch-size: ${INGEST_BATCH_SIZE:50000}                     # 攒够多少点发送
+    batch-size: ${INGEST_BATCH_SIZE:100000}                     # 攒够多少点发送
     batch-timeout-ms: ${INGEST_BATCH_TIMEOUT_MS:500}         # 超时强制发送 (ms)
     queue-capacity: ${INGEST_QUEUE_CAPACITY:1000000}           # 每线程队列上限
 

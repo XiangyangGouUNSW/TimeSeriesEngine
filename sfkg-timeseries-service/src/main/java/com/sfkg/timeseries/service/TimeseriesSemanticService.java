@@ -10,6 +10,7 @@ import com.sfkg.timeseries.dto.RelationQueryRequest;
 import com.sfkg.timeseries.dto.RelationSaveRequest;
 import com.sfkg.timeseries.dto.RelationStatusUpdateRequest;
 import com.sfkg.timeseries.vo.CategoryVO;
+import com.sfkg.timeseries.vo.ConstraintGroupVO;
 import com.sfkg.timeseries.vo.ConstraintVO;
 import com.sfkg.timeseries.vo.RelationVO;
 import java.util.List;
@@ -26,6 +27,9 @@ public interface TimeseriesSemanticService {
     void updateCategoryStatus(CategoryStatusUpdateRequest request);
 
     List<ConstraintVO> listConstraints(ConstraintQueryRequest request);
+
+    /** 以约束组为单位查询：按 ruleSetId/ruleInstanceId 分组返回，组内成员放在 constraints 中。 */
+    List<ConstraintGroupVO> listConstraintGroups(ConstraintQueryRequest request);
 
     String saveConstraint(ConstraintSaveRequest request);
 

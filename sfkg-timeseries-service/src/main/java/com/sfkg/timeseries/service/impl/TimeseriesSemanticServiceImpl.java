@@ -51,6 +51,7 @@ import com.sfkg.timeseries.service.TimeseriesConstraintExpansionResolver.Expande
 import com.sfkg.timeseries.service.TimeseriesSemanticService;
 import com.sfkg.timeseries.service.TimeseriesTaskContextResolver;
 import com.sfkg.timeseries.vo.CategoryVO;
+import com.sfkg.timeseries.vo.ConstraintGroupVO;
 import com.sfkg.timeseries.vo.ConstraintVO;
 import com.sfkg.timeseries.vo.RelationVO;
 
@@ -212,6 +213,52 @@ public class TimeseriesSemanticServiceImpl implements TimeseriesSemanticService 
                 .filter(entity -> matches(request, entity))
                 .map(this::toConstraintVO)
                 .collect(Collectors.toList());
+    }
+
+    @Override
+    public List<ConstraintGroupVO> listConstraintGroups(ConstraintQueryRequest request) {
+        List<ConstraintVO> members = listConstraints(request);
+        Map<String, List<ConstraintVO>> grouped = new LinkedHashMap<>();
+        for (ConstraintVO vo : members) {
+            String key = (vo.getRuleSetId() == null ? "" : vo.getRuleSetId())
+                    + "|" + (vo.getRuleInstanceId() == null ? "" : vo.getRuleInstanceId());
+            grouped.computeIfAbsent(key, k -> new ArrayList<>()).add(vo);
+        }
+        List<ConstraintGroupVO> groups = new ArrayList<>();
+        for (List<ConstraintVO> items : grouped.values()) {
+            ConstraintVO first = items.get(0);
+            ConstraintGroupVO group = new ConstraintGroupVO();
+            group.setProjectId(first.getProjectId());
+            group.setRuleSetId(first.getRuleSetId());
+            group.setRuleInstanceId(first.getRuleInstanceId());
+            group.setMemberCount(items.size());
+            group.setInstanceCount((int) items.stream()
+                    .map(ConstraintVO::getRuleInstanceId)
+                    .filter(id -> id != null && !id.isBlank())
+                    .distinct().count());
+            group.setEffectiveStatus(aggregateStatus(items, ConstraintVO::getEffectiveStatus));
+            group.setConfirmStatus(aggregateStatus(items, ConstraintVO::getConfirmStatus));
+            group.setOrGroupIds(items.stream()
+                    .map(ConstraintVO::getOrGroupId)
+                    .filter(id -> id != null && !id.isBlank())
+                    .distinct()
+                    .collect(Collectors.toList()));
+            group.setConstraints(items);
+            groups.add(group);
+        }
+        return groups;
+    }
+
+    /** 组内状态汇总：全部一致时返回该值，否则返回 MIXED。 */
+    private String aggregateStatus(List<ConstraintVO> items, java.util.function.Function<ConstraintVO, String> getter) {
+        Set<String> values = items.stream()
+                .map(getter)
+                .filter(v -> v != null && !v.isBlank())
+                .collect(Collectors.toCollection(java.util.LinkedHashSet::new));
+        if (values.isEmpty()) {
+            return null;
+        }
+        return values.size() == 1 ? values.iterator().next() : "MIXED";
     }
 
     @Override
@@ -448,10 +495,17 @@ public class TimeseriesSemanticServiceImpl implements TimeseriesSemanticService 
 
     @Override
     public void updateConstraintStatus(ConstraintStatusUpdateRequest request) {
-        if (request == null || request.getConstraintId() == null) {
+        if (request == null) {
             return;
         }
         request.setProjectId(ProjectIdValidator.require(request.getProjectId()));
+        if (request.getRuleSetId() != null && !request.getRuleSetId().isBlank()) {
+            updateRuleSetStatus(request);
+            return;
+        }
+        if (request.getConstraintId() == null) {
+            return;
+        }
         cacheManager.ensureTableLoaded(CachedTable.CONSTRAINT);
         String user = CurrentAuditUser.username();
         TimeseriesConstraint entity = memoryCache.computeConstraint(
@@ -481,6 +535,54 @@ public class TimeseriesSemanticServiceImpl implements TimeseriesSemanticService 
         constraintMapper.updateById(entity);
         syncSemanticToCore(entity.getProjectId(), entity.getConstraintId());
         reSyncTasksForConstraint(entity.getProjectId(), entity.getConstraintId());
+    }
+
+    /** 按 ruleSetId + ruleInstanceId 定位约束组实例，批量更新组内全部成员的状态。 */
+    private void updateRuleSetStatus(ConstraintStatusUpdateRequest request) {
+        if (request.getRuleInstanceId() == null || request.getRuleInstanceId().isBlank()) {
+            throw new BusinessException("ruleInstanceId is required when updating by ruleSetId");
+        }
+        cacheManager.ensureTableLoaded(CachedTable.CONSTRAINT);
+        List<TimeseriesConstraint> targets = memoryCache.listConstraints(request.getProjectId()).stream()
+                .filter(c -> request.getRuleSetId().equals(c.getRuleSetId())
+                        && request.getRuleInstanceId().equals(c.getRuleInstanceId()))
+                .collect(Collectors.toList());
+        if (targets.isEmpty()) {
+            throw new BusinessException("rule set instance not found: "
+                    + request.getRuleSetId() + "/" + request.getRuleInstanceId());
+        }
+        String user = CurrentAuditUser.username();
+        List<TimeseriesConstraint> updated = new ArrayList<>();
+        for (TimeseriesConstraint target : targets) {
+            TimeseriesConstraint entity = memoryCache.computeConstraint(
+                    request.getProjectId(), target.getConstraintId(), existing -> {
+                TimeseriesConstraint e = existing != null ? existing : new TimeseriesConstraint();
+                if (request.getConfirmStatus() != null) {
+                    e.setConfirmStatus(request.getConfirmStatus());
+                }
+                if (request.getEffectiveStatus() != null) {
+                    e.setEffectiveStatus(request.getEffectiveStatus());
+                }
+                LocalDateTime now = LocalDateTime.now();
+                if (existing == null) {
+                    e.setCreateTime(now);
+                    e.setCreateUser(user);
+                } else {
+                    e.setCreateTime(existing.getCreateTime());
+                    e.setCreateUser(existing.getCreateUser());
+                }
+                e.setUpdateTime(now);
+                e.setUpdateUser(user);
+                return e;
+            });
+            constraintMapper.updateById(entity);
+            updated.add(entity);
+        }
+        // 整组一次同步 Core，避免逐个成员同步造成中间态
+        coreGrpcClient.syncConstraintConfigs(updated);
+        for (TimeseriesConstraint entity : updated) {
+            reSyncTasksForConstraint(entity.getProjectId(), entity.getConstraintId());
+        }
     }
 
     @Override
@@ -880,6 +982,8 @@ public class TimeseriesSemanticServiceImpl implements TimeseriesSemanticService 
         }
         return equalsIfPresent(request.getProjectId(), entity.getProjectId())
                 && equalsIfPresent(request.getConstraintId(), entity.getConstraintId())
+                && equalsIfPresent(request.getRuleSetId(), entity.getRuleSetId())
+                && equalsIfPresent(request.getRuleInstanceId(), entity.getRuleInstanceId())
                 && containsIfPresent(request.getConstraintName(), entity.getConstraintName())
                 && equalsTextIfPresent(request.getEffectiveStatus(), entity.getEffectiveStatus())
                 && equalsTextIfPresent(request.getConfirmStatus(), entity.getConfirmStatus())

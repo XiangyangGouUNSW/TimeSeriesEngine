@@ -28,6 +28,7 @@ export const api = {
   // ── 语义约束 ──────────────────────────────────────────────
   listConstraints: () => http.get('/api/timeseries/semantic/constraints'),
   queryConstraints: (d) => http.post('/api/timeseries/semantic/constraints/query', d),
+  queryConstraintGroups: (d) => http.post('/api/timeseries/semantic/constraints/groups/query', d),
   createConstraint: (d) => http.post('/api/timeseries/semantic/constraints', d),
   updateConstraint: (d) => http.put('/api/timeseries/semantic/constraints', d),
   updateConstraintStatus: (d) => http.patch('/api/timeseries/semantic/constraints/status', d),
