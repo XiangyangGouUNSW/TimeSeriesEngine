@@ -1,8 +1,16 @@
-# 142 主机原生服务重启
+# 原生服务重启和数据清理
 
-本文针对 142 主机上通过 tmux 原生运行的 Core 和 TDengine，不适用于 Docker 容器部署。服务会话名为 `sfkg-core` 和 `sfkg-tdengine`。
+本文说明通过 tmux 原生运行 Core 和 TDengine 的操作。会话名默认为 `sfkg-core` 和 `sfkg-tdengine`。Docker 部署请使用 Compose 部署脚本。
 
-这些重启命令要求对应 tmux 会话仍存在，且 pane 中保存着原启动命令；如果主机重启后 tmux 会话不存在，请按仓库 README 的原生启动步骤重新创建会话。当前 TDengine 使用 `/tmp/sfkg-core-integration/td/cfg` 配置；如果系统清理了该临时目录，需要先恢复配置文件再启动 TDengine。
+单独重启服务的 `tmux respawn-pane` 命令要求对应会话存在。清理并重启脚本 `scripts/clear_and_restart_native_services.sh` 可以创建缺失的 tmux 会话，但运行机器仍需安装 tmux、TDengine 客户端/服务端和配置，并先构建 Core。脚本会自动查找常见的 Core 构建目录；也可以用环境变量指定：
+
+```bash
+export SFKG_CORE_BIN=/path/to/sfkg-timeseries-core-server
+export SFKG_TAOS_ROOT=/path/to/taos
+export SFKG_TAOS_CONFIG_DIR=/path/to/taos/cfg
+```
+
+如果 TDengine 已在 tmux 外运行，脚本会拒绝接管该进程，避免误停其他服务。全新克隆没有预构建的二进制或 TDengine 运行目录；请先按仓库 README 构建 Core 并准备 TDengine。
 
 ## 哪些情况需要重启
 
@@ -77,4 +85,4 @@ tmux attach -t sfkg-tdengine
 ./scripts/clear_and_restart_native_services.sh
 ```
 
-脚本会先确认 TDengine 可用，再预览目标表和行数，并要求输入 `DELETE ALL sfkg_timeseries PROJECTS` 确认；之后停止 Core、删除所有项目时序表中的历史行、重启并健康检查 TDengine，最后重启 Core。如果 TDengine 原本已停止，脚本会先临时启动它完成预览和清理；若取消操作，会将 TDengine 停回。确认当前预览无误且希望跳过交互提示时，可显式加 `--yes`。
+脚本会先确保 TDengine 的 tmux 会话存在且数据库可用，再预览目标表和行数，并要求输入 `DELETE ALL sfkg_timeseries PROJECTS` 确认；之后停止 Core、删除所有项目时序表中的历史行、重启并健康检查 TDengine，最后重启 Core。若 TDengine 原本已停止，脚本会启动它完成预览；取消操作时，会将临时启动的 TDengine 停回。确认当前预览无误且希望跳过交互提示时，可显式加 `--yes`。

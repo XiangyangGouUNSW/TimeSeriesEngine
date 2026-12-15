@@ -163,6 +163,8 @@ Core gRPC 服务 普通终端前台运行，默认监听 50051
 ```
 
 Core 主服务不会自动启动 TDengine。启动 Core 前必须先确认 TDengine 可连接。
+原生 tmux 服务的重启、清空时序历史和新机器配置说明见
+[`docs/native-tmux-operations.md`](docs/native-tmux-operations.md)。
 
 ### 1. 在 tmux 中启动 TDengine
 
