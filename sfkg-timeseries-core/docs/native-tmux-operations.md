@@ -1,0 +1,80 @@
+# 142 主机原生服务重启
+
+本文针对 142 主机上通过 tmux 原生运行的 Core 和 TDengine，不适用于 Docker 容器部署。服务会话名为 `sfkg-core` 和 `sfkg-tdengine`。
+
+这些重启命令要求对应 tmux 会话仍存在，且 pane 中保存着原启动命令；如果主机重启后 tmux 会话不存在，请按仓库 README 的原生启动步骤重新创建会话。当前 TDengine 使用 `/tmp/sfkg-core-integration/td/cfg` 配置；如果系统清理了该临时目录，需要先恢复配置文件再启动 TDengine。
+
+## 哪些情况需要重启
+
+- 只修改或重建了 Core：只重启 Core，TDengine 可以继续运行。
+- 只调整了 TDengine，或 TDengine 进程异常：重启 TDengine；确认数据库恢复后，再重启 Core。Core 启动时会连接 TDengine 并初始化数据库结构。
+- 两边都要重启：先重启 TDengine，等数据库就绪，再重启 Core。
+- 只是想清空测试数据：重启服务不会清理数据；数据清理是单独操作。
+
+下列命令都在普通 shell 终端执行，不需要先 attach 到 tmux。`respawn-pane -k` 会结束对应 pane 中的旧进程，并用该 pane 原来保存的启动命令重新启动。
+
+## 只重启 Core
+
+确保 TDengine 正常后执行：
+
+```bash
+tmux respawn-pane -k -t sfkg-core:0.0
+```
+
+## 只重启 TDengine
+
+为避免 Core 在数据库重启期间连接失败，先停 Core 和 TDengine，确认旧进程退出，再按 TDengine、Core 的顺序恢复。下面整段在普通 shell 中执行：
+
+```bash
+tmux send-keys -t sfkg-core C-c
+while nc -z -w 1 127.0.0.1 50051; do sleep 1; done
+
+tmux send-keys -t sfkg-tdengine C-c
+while pgrep -x taosd >/dev/null; do sleep 1; done
+
+tmux respawn-pane -k -t sfkg-tdengine:0.0
+```
+
+确认 TDengine 可连接：
+
+```bash
+LD_LIBRARY_PATH=/home/yumiduo/attempt/暑期项目/sfkg-timeseries-core/.runtime/toolchain/usr/lib/x86_64-linux-gnu:/home/yumiduo/attempt/暑期项目/sfkg-timeseries-core/.runtime/tdengine/usr/local/taos/driver:/lib/x86_64-linux-gnu:/usr/lib/x86_64-linux-gnu \
+/home/yumiduo/attempt/暑期项目/sfkg-timeseries-core/.runtime/tdengine/usr/local/taos/bin/taos \
+-c /tmp/sfkg-core-integration/td/cfg -k
+```
+
+看到 `2: service ok` 后再重启 Core：
+
+```bash
+tmux respawn-pane -k -t sfkg-core:0.0
+```
+
+只重启 Core 时，不需要停止 TDengine，直接执行上方“只重启 Core”的命令即可。
+
+## 确认状态与查看日志
+
+```bash
+tmux ls
+ss -lntp | grep -E ':(6030|50051)\b'
+nc -vz 127.0.0.1 6030
+nc -vz 127.0.0.1 50051
+```
+
+查看某个服务的实时输出：
+
+```bash
+tmux attach -t sfkg-core
+tmux attach -t sfkg-tdengine
+```
+
+按 `Ctrl-b`，再按 `d`，可以离开 tmux 并保持服务继续运行。
+
+## 一次性清理全部项目历史并重启
+
+仓库提供了组合脚本：
+
+```bash
+./scripts/clear_and_restart_native_services.sh
+```
+
+脚本会先确认 TDengine 可用，再预览目标表和行数，并要求输入 `DELETE ALL sfkg_timeseries PROJECTS` 确认；之后停止 Core、删除所有项目时序表中的历史行、重启并健康检查 TDengine，最后重启 Core。如果 TDengine 原本已停止，脚本会先临时启动它完成预览和清理；若取消操作，会将 TDengine 停回。确认当前预览无误且希望跳过交互提示时，可显式加 `--yes`。
