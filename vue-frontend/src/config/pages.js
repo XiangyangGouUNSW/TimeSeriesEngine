@@ -6,6 +6,47 @@ const EFFECTIVE_STATUS = ['ENABLE', 'DISABLE']
 const DATA_TYPE = ['double', 'int64', 'bool', 'string']
 const EVENT_LEVEL = ['LOW', 'MEDIUM', 'HIGH']
 const HANDLE_STATUS = ['UNHANDLED', 'PROCESSING', 'HANDLED']
+const EVENT_TYPES = ['ANOMALY', 'WARNING', 'HISTORY_ANOMALY']
+const EVENT_TYPE_LABELS = {
+  ANOMALY: '异常事件',
+  WARNING: '预警事件',
+  HISTORY_ANOMALY: '历史异常事件',
+}
+// 事件展示分类优先按来源判断：约束事件、异常检测事件、预测预警事件不能只看 eventType
+const EVENT_SOURCE_LABELS = {
+  CONSTRAINT_CHECK: '约束事件',
+  ANOMALY_SOURCE_CONSTRAINT_CHECK: '约束事件',
+  ANOMALY_SOURCE_MODEL_ANOMALY_DETECTION: '异常事件',
+  MODEL_ANOMALY_DETECTION: '异常事件',
+  MODEL_DETECTION: '异常事件',
+  ANOMALY_DETECTION: '异常事件',
+  ANOMALY_SOURCE_FORECAST: '预警事件',
+  FORECAST: '预警事件',
+  FORECAST_WARNING: '预警事件',
+  HISTORY_IMPORT: '历史异常事件',
+  MANUAL_INPUT: '人工录入事件',
+}
+const EVENT_SOURCE_ORDER = [
+  'CONSTRAINT_CHECK',
+  'ANOMALY_SOURCE_CONSTRAINT_CHECK',
+  'ANOMALY_SOURCE_MODEL_ANOMALY_DETECTION',
+  'ANOMALY_DETECTION',
+  'MODEL_DETECTION',
+  'ANOMALY_SOURCE_FORECAST',
+  'FORECAST',
+  'FORECAST_WARNING',
+  'HISTORY_IMPORT',
+  'MANUAL_INPUT',
+]
+const EVENT_GROUP_LABELS = { ...EVENT_TYPE_LABELS, ...EVENT_SOURCE_LABELS }
+const eventGroupKey = (row) => {
+  const source = String(row.eventSource || '').trim().toUpperCase()
+  if (source && EVENT_SOURCE_LABELS[source]) return source
+  return String(row.eventType || '').trim().toUpperCase()
+}
+const formatEventType = (value) =>
+  value && EVENT_TYPE_LABELS[value] ? `${value}（${EVENT_TYPE_LABELS[value]}）` : value
+const formatEventCategory = (row) => EVENT_GROUP_LABELS[eventGroupKey(row)] || formatEventType(row.eventType)
 
 export const pages = {
   instances: {
@@ -333,7 +374,7 @@ export const pages = {
       { name: 'projectId', label: '项目ID', type: 'text', placeholder: '留空 = 默认项目' },
       { name: 'eventId', label: '事件ID', type: 'text', hint: '创建时留空则自动生成' },
       { name: 'eventName', label: '事件名称', type: 'text', required: true },
-      { name: 'eventType', label: '事件类型', type: 'select', options: ['ANOMALY', 'WARNING', 'HISTORY_ANOMALY'], required: true },
+      { name: 'eventType', label: '事件类型', type: 'select', options: EVENT_TYPES, required: true },
       { name: 'eventSource', label: '事件来源', type: 'text', hint: '如 anomaly-detection' },
       { name: 'taskId', label: '关联任务ID', type: 'ref', refType: 'task', hint: '从已有异常/预测任务中选择' },
       { name: 'relatedSequences', label: '关联序列', type: 'refs', refType: 'instance', full: true, hint: '从已有实例中选择，可多选' },
@@ -350,7 +391,7 @@ export const pages = {
     queryFields: [
       { name: 'projectId', label: '项目ID', type: 'text' },
       { name: 'eventId', label: '事件ID', type: 'ref', refType: 'event' },
-      { name: 'eventType', label: '事件类型', type: 'select', options: ['ANOMALY', 'WARNING', 'HISTORY_ANOMALY'] },
+      { name: 'eventType', label: '事件类型', type: 'select', options: EVENT_TYPES },
       { name: 'eventSource', label: '事件来源', type: 'text' },
       { name: 'eventLevel', label: '事件级别', type: 'select', options: EVENT_LEVEL },
       { name: 'confirmStatus', label: '确认状态', type: 'select', options: CONFIRM_STATUS },
@@ -359,11 +400,16 @@ export const pages = {
       { name: 'endTime', label: '结束时间', type: 'datetime' },
     ],
     detailGet: (row) => `/api/timeseries/events/${encodeURIComponent(row.eventId)}?projectId=${encodeURIComponent(row.projectId || '')}`,
+    // 事件列表优先按事件来源分组：CONSTRAINT_CHECK / ANOMALY_SOURCE_MODEL_ANOMALY_DETECTION / ANOMALY_SOURCE_FORECAST
+    groupBy: eventGroupKey,
+    groupOrder: EVENT_SOURCE_ORDER,
+    groupLabels: EVENT_GROUP_LABELS,
+    groupTitle: '事件来源',
     columns: [
       { key: 'eventId', label: '事件ID' },
       { key: 'projectId', label: '项目ID' },
       { key: 'eventName', label: '名称' },
-      { key: 'eventType', label: '类型' },
+      { key: 'eventType', label: '事件分类', accessor: (row) => formatEventCategory(row) },
       { key: 'eventSource', label: '来源' },
       { key: 'eventLevel', label: '级别' },
       { key: 'ruleSetId', label: '规则组' },

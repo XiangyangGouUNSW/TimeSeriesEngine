@@ -48,6 +48,35 @@ const activeColumns = computed(() =>
   selectedGroup.value ? props.config.memberColumns || props.config.columns : props.config.columns,
 )
 
+// 普通列表按 config.groupBy 分组展示（字段名或 (row) => key 函数）
+const rowGroups = computed(() => {
+  const by = props.config.groupBy
+  if (!by) return null
+  const order = props.config.groupOrder || []
+  const labels = props.config.groupLabels || {}
+  const map = new Map()
+  for (const row of displayRows.value) {
+    const key = typeof by === 'function' ? by(row) : (row[by] ?? '')
+    if (!map.has(key)) map.set(key, [])
+    map.get(key).push(row)
+  }
+  const keys = Array.from(map.keys()).sort((a, b) => {
+    const ia = order.indexOf(a)
+    const ib = order.indexOf(b)
+    if (ia !== -1 || ib !== -1) {
+      if (ia === -1) return 1
+      if (ib === -1) return -1
+      return ia - ib
+    }
+    return String(a).localeCompare(String(b))
+  })
+  return keys.map((key) => ({
+    key,
+    title: labels[key] ? `${key}（${labels[key]}）` : key || '未分类',
+    rows: map.get(key),
+  }))
+})
+
 function groupKeyOf(row) {
   return `${row.ruleSetId || ''}::${row.ruleInstanceId || ''}`
 }
@@ -632,7 +661,30 @@ async function onBatchCreated() {
               <th v-if="config.detailGet" style="width: 60px">操作</th>
             </tr>
           </thead>
-          <tbody>
+          <template v-if="rowGroups">
+            <tbody v-for="g in rowGroups" :key="g.key">
+              <tr class="group-row">
+                <td
+                  :colspan="activeColumns.length + (config.detailGet ? 1 : 0)"
+                  style="background: #eef3fa; font-weight: 600; color: #1f2d3d"
+                >
+                  {{ config.groupTitle || '分组' }}：{{ g.title }} · {{ g.rows.length }} 条
+                </td>
+              </tr>
+              <tr
+                v-for="(row, i) in g.rows"
+                :key="i"
+                :class="{ clickable: !config.hideForm && config.fields.length }"
+                @click="rowClick(row)"
+              >
+                <td v-for="c in activeColumns" :key="c.key">{{ cellText(row, c) }}</td>
+                <td v-if="config.detailGet" @click.stop>
+                  <button @click="showDetail(row)">详情</button>
+                </td>
+              </tr>
+            </tbody>
+          </template>
+          <tbody v-else>
             <tr
               v-for="(row, i) in displayRows"
               :key="i"

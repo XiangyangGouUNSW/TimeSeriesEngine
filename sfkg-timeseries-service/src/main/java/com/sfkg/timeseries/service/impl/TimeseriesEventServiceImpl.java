@@ -31,7 +31,7 @@ import com.sfkg.timeseries.vo.EventListVO;
 @Service
 public class TimeseriesEventServiceImpl implements TimeseriesEventService {
 
-    private static final Set<String> EVENT_TYPES = Set.of("ANOMALY", "WARNING", "ALERT", "PREDICTION");
+    private static final Set<String> EVENT_TYPES = Set.of("ANOMALY", "WARNING", "HISTORY_ANOMALY", "ALERT", "PREDICTION");
     private static final Set<String> EVENT_LEVELS = Set.of("LOW", "MEDIUM", "HIGH", "CRITICAL");
     private static final Set<String> CONFIRM_STATUSES = Set.of("PENDING", "CONFIRMED", "REJECTED");
     private static final Set<String> HANDLE_STATUSES = Set.of("UNHANDLED", "PROCESSING", "HANDLED", "CLOSED");

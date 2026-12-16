@@ -8,11 +8,12 @@ import { useRefOptions } from '../composables/refOptions'
 import { projectContext, withCurrentProject } from '../stores/project'
 
 const { refOptions, loadTypes } = useRefOptions()
-loadTypes(['task', 'instance'])
+const RESULTS_REF_TYPES = ['anomalyTask', 'forecastTask', 'instance']
+loadTypes(RESULTS_REF_TYPES)
 
 watch(
   () => projectContext.currentProjectId.value,
-  () => loadTypes(['task', 'instance']),
+  () => loadTypes(RESULTS_REF_TYPES),
 )
 
 const tab = ref('anomaly')
@@ -106,6 +107,10 @@ watch(
   (projectId) => {
     anomaly.projectId = projectId
     forecast.projectId = projectId
+    anomaly.taskId = ''
+    anomaly.sequenceId = ''
+    forecast.taskId = ''
+    forecast.sequenceId = ''
     rows.value = []
   },
 )
@@ -116,7 +121,7 @@ watch(
     <div class="page-title">
       <h2>结果查询</h2>
       <div>
-        <button :disabled="loading" @click="loadTypes(['task', 'instance'])">刷新下拉选项</button>
+        <button :disabled="loading" @click="loadTypes(RESULTS_REF_TYPES)">刷新下拉选项</button>
         <button class="primary" style="margin-left: 8px" :disabled="loading" @click="listAll">查询全部</button>
       </div>
     </div>
@@ -133,7 +138,7 @@ watch(
           <div class="field"><label>项目ID</label><input v-model="anomaly.projectId" /></div>
           <div class="field">
             <label>任务ID</label>
-            <RefInput :field="{ name: 'taskId', placeholder: '按子串匹配选择任务' }" :options="refOptions.task || []" v-model="anomaly.taskId" />
+            <RefInput :field="{ name: 'taskId', placeholder: '按子串匹配选择异常检测任务' }" :options="refOptions.anomalyTask || []" v-model="anomaly.taskId" />
           </div>
           <div class="field">
             <label>序列ID</label>
@@ -179,7 +184,7 @@ watch(
           <div class="field"><label>项目ID</label><input v-model="forecast.projectId" /></div>
           <div class="field">
             <label>任务ID</label>
-            <RefInput :field="{ name: 'taskId', placeholder: '按子串匹配选择任务' }" :options="refOptions.task || []" v-model="forecast.taskId" />
+            <RefInput :field="{ name: 'taskId', placeholder: '按子串匹配选择预测任务' }" :options="refOptions.forecastTask || []" v-model="forecast.taskId" />
           </div>
           <div class="field">
             <label>序列ID</label>
