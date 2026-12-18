@@ -1,0 +1,305 @@
+// SPARQL 规则模块通讯设计（proto 草案 v0）
+// 双向 gRPC 双服务模式，与 C↔S 现有模式一致：
+//   - SparqlRuleService 由规则模块提供（含被写图谱侧调用的属性更新通知入口）
+//   - AttributeWatchService 由写图谱侧（S 端）提供（规则模块注册/注销订阅）
+// 跨模块契约：S 端拷贝本 proto 同步生成，双方同时修改需同步。
+
+syntax = "proto3";
+
+package sfkg.sparql.v1;
+
+// ── 服务 1：SPARQL 规则服务（规则模块 serve，默认端口 50054）──────────
+
+service SparqlRuleService {
+  // 规则管理（前端/外部应用调用）
+  rpc RegisterRule(RegisterRuleRequest) returns (RegisterRuleResponse);
+  rpc UpdateRule(UpdateRuleRequest) returns (RuleAck);
+  rpc DeleteRule(DeleteRuleRequest) returns (RuleAck);
+  rpc ListRules(ListRulesRequest) returns (ListRulesResponse);
+  rpc GetRule(GetRuleRequest) returns (GetRuleResponse);
+
+  // 手动调用：返回 SELECT 完整结果并执行动作。
+  // 未来 C 端约束跳变时由机器调用（trigger.type = CONSTRAINT_TRANSITION 预留）。
+  rpc InvokeRule(InvokeRuleRequest) returns (InvokeRuleResponse);
+
+  // 属性更新通知：写图谱侧写完属性后调用（订阅式，只通知被监督的属性）。
+  // 异步受理：立即返回 ack，检查在模块内排队执行，结果用 QueryChecks 查询。
+  rpc NotifyAttributeUpdated(AttributeUpdateEvent) returns (NotifyAck);
+
+  // 检查记录查询（对齐平台 rule-violations / rule-action-receipts 字段风格）
+  rpc QueryChecks(QueryChecksRequest) returns (QueryChecksResponse);
+  rpc GetCheck(GetCheckRequest) returns (GetCheckResponse);
+
+  // S 端启动/重启后拉取当前订阅表，重建自己的监督集合
+  rpc GetWatchedAttributes(GetWatchedAttributesRequest)
+      returns (GetWatchedAttributesResponse);
+}
+
+// ── 服务 2：属性订阅服务（写图谱侧 S 端 serve）──────────
+
+service AttributeWatchService {
+  // 规则模块在规则增删改后调用，增量更新订阅
+  rpc WatchAttributes(WatchAttributesRequest) returns (WatchAck);
+  rpc UnwatchAttributes(UnwatchAttributesRequest) returns (WatchAck);
+}
+
+// ── 公共基础类型 ─────────────────────────────────────────
+
+// 属性值：与 Core 的 TimeseriesValue 四类型对齐
+message TypedValue {
+  oneof kind {
+    double double_value = 1;
+    int64 int64_value = 2;
+    bool bool_value = 3;
+    string string_value = 4;
+  }
+}
+
+// 属性标识：属性级订阅粒度（graphId + propertyIri）
+message AttributeRef {
+  string graph_id = 1;
+  string property_iri = 2;   // 本体属性 IRI，与平台 conditions[].property 同标识体系
+}
+
+// 动作绑定：动作定义存平台（复用 action CRUD），模块只存引用与填值关系
+message ActionBinding {
+  string action_id = 1;                          // 平台动作 ID
+  map<string, string> param_bindings = 2;        // 动作body字段 -> SPARQL变量名
+}
+
+message TriggerAttribute {
+  string property_iri = 1;
+  string class_iri = 2;                          // 可选：类别限定（v0 只存不用）
+}
+
+// ── 规则 ─────────────────────────────────────────────────
+
+enum RuleMode {
+  RULE_MODE_UNSPECIFIED = 0;
+  RULE_MODE_MANUAL = 1;      // 仅手动调用
+  RULE_MODE_MONITOR = 2;     // 仅属性更新触发
+  RULE_MODE_BOTH = 3;        // 两者皆可（默认）
+}
+
+enum DataMissingPolicy {
+  DATA_MISSING_POLICY_UNSPECIFIED = 0;
+  DATA_MISSING_POLICY_MISS = 1;         // 缺失按未命中
+  DATA_MISSING_POLICY_INSUFFICIENT = 2; // 缺失按证据不足
+}
+
+message RuleConfig {
+  string project_id = 1;
+  string graph_id = 2;
+  string ontology_version_id = 3;   // 规则挂本体版本（对齐平台规则归属）
+  string name = 4;
+  string description = 5;
+  string sparql_text = 6;           // 原 SPARQL，不改写（SELECT 或 ASK）
+  string device_var = 7;            // 设备变量名，用于 VALUES 限定
+  repeated TriggerAttribute trigger_attributes = 8;
+  repeated ActionBinding actions = 9;
+  RuleMode mode = 10;
+  DataMissingPolicy data_missing_policy = 11;
+  int64 min_interval_ms = 12;       // 监控防抖：同规则同设备最小执行间隔，0=不节流
+  bool enabled = 13;
+}
+
+message RegisterRuleRequest {
+  RuleConfig config = 1;
+  // 缺省 device_var / trigger_attributes 时，模块注册时用 rdflib 从 BGP 提取
+  bool extract_from_query = 2;
+}
+
+message RegisterRuleResponse {
+  bool success = 1;
+  string rule_id = 2;
+  repeated string extracted_device_var = 3;       // 提取结果（成功时为单元素）
+  repeated AttributeRef extracted_attributes = 4;
+  string message = 5;
+}
+
+message UpdateRuleRequest {
+  string rule_id = 1;
+  RuleConfig config = 2;
+}
+
+message DeleteRuleRequest {
+  string rule_id = 1;
+  string project_id = 2;
+}
+
+message RuleAck {
+  bool success = 1;
+  string message = 2;
+}
+
+message ListRulesRequest {
+  string project_id = 1;
+  string graph_id = 2;
+  optional bool enabled = 3;
+  string keyword = 4;
+}
+
+message ListRulesResponse {
+  repeated RuleSummary rules = 1;
+}
+
+message RuleSummary {
+  string rule_id = 1;
+  string project_id = 2;
+  string graph_id = 3;
+  string name = 4;
+  string description = 5;
+  int32 trigger_attribute_count = 6;
+  int32 action_count = 7;
+  RuleMode mode = 8;
+  bool enabled = 9;
+  int64 updated_at_ms = 10;
+}
+
+message GetRuleRequest {
+  string rule_id = 1;
+  string project_id = 2;
+}
+
+message GetRuleResponse {
+  RuleConfig config = 1;
+  string rule_id = 2;
+  int64 created_at_ms = 3;
+  int64 updated_at_ms = 4;
+}
+
+// ── 调用与检查结果 ──────────────────────────────────────
+
+message InvokeRuleRequest {
+  string rule_id = 1;
+  string project_id = 2;
+  string device_iri = 3;                    // 触发设备；注入 VALUES ?<deviceVar>
+  string device_name = 4;                   // 仅记录展示
+  map<string, string> bindings = 5;         // 显式绑定，覆盖 device_iri
+  string trigger_note = 6;                  // 触发备注
+}
+
+message InvokeRuleResponse {
+  CheckRecord check = 1;
+}
+
+message AttributeUpdateEvent {
+  string graph_id = 1;
+  string entity_iri = 2;                    // 设备实体 IRI
+  string entity_name = 3;
+  string property_iri = 4;
+  TypedValue value = 5;
+  int64 time_ms = 6;
+  AttributeUpdateSource source = 7;
+}
+
+enum AttributeUpdateSource {
+  ATTRIBUTE_UPDATE_SOURCE_UNSPECIFIED = 0;
+  ATTRIBUTE_UPDATE_SOURCE_TIMESERIES_SYNC = 1;  // 时序引擎同步写入
+  ATTRIBUTE_UPDATE_SOURCE_MANUAL_EDIT = 2;      // 用户手动更新
+}
+
+message NotifyAck {
+  bool accepted = 1;
+  int32 queued_check_count = 2;             // 命中索引、已入队的检查数
+  repeated string queued_check_ids = 3;
+  string message = 4;
+}
+
+enum CheckStatus {
+  CHECK_STATUS_UNSPECIFIED = 0;
+  CHECK_STATUS_HIT = 1;           // 命中（执行动作）
+  CHECK_STATUS_MISS = 2;          // 未命中
+  CHECK_STATUS_INSUFFICIENT = 3;  // 证据不足
+  CHECK_STATUS_FAILED = 4;        // 执行失败（SPARQL/图谱不可用等，不执行动作）
+}
+
+message CheckTrigger {
+  enum Type {
+    TRIGGER_TYPE_UNSPECIFIED = 0;
+    TRIGGER_TYPE_MANUAL = 1;
+    TRIGGER_TYPE_ATTRIBUTE_UPDATE = 2;
+    // 未来：C 端约束跳变 → 强制刷新 → 调 InvokeRule
+    TRIGGER_TYPE_CONSTRAINT_TRANSITION = 3;
+  }
+  Type type = 1;
+  AttributeUpdateEvent attribute_event = 2;   // type=ATTRIBUTE_UPDATE 时
+  string note = 3;
+}
+
+message SelectRow {
+  map<string, TypedValue> bindings = 1;       // SPARQL 结果一行的变量绑定
+}
+
+message ActionReceipt {
+  string action_id = 1;
+  string action_code = 2;
+  bool success = 3;
+  int32 http_status = 4;
+  string request_body_json = 5;               // 实际发送的 body
+  string response_body = 6;
+  string error = 7;
+  int32 attempts = 8;
+  int64 started_at_ms = 9;
+  int64 ended_at_ms = 10;
+}
+
+message CheckRecord {
+  string check_id = 1;
+  string rule_id = 2;
+  string project_id = 3;
+  string graph_id = 4;
+  int64 invoked_at_ms = 5;
+  CheckTrigger trigger = 6;
+  CheckStatus status = 7;
+  string device_iri = 8;
+  string entity_name = 9;
+  repeated SelectRow select_rows = 10;        // 判定条件完整输出
+  repeated ActionReceipt action_receipts = 11;
+  string message = 12;
+}
+
+message QueryChecksRequest {
+  string rule_id = 1;
+  string project_id = 2;
+  CheckStatus status = 3;                     // 未指定=全部
+  int32 limit = 4;
+  int64 since_ms = 5;
+}
+
+message QueryChecksResponse {
+  repeated CheckRecord checks = 1;
+}
+
+message GetCheckRequest {
+  string check_id = 1;
+}
+
+message GetCheckResponse {
+  CheckRecord check = 1;
+}
+
+// ── 订阅管理（AttributeWatchService）──────────────────────
+
+message WatchAttributesRequest {
+  string project_id = 1;
+  repeated AttributeRef attributes = 2;       // 增量添加；重复添加幂等
+}
+
+message UnwatchAttributesRequest {
+  string project_id = 1;
+  repeated AttributeRef attributes = 2;       // 增量移除；不存在幂等
+}
+
+message WatchAck {
+  bool success = 1;
+  string message = 2;
+}
+
+message GetWatchedAttributesRequest {
+  string project_id = 1;                      // 空 = 全部项目
+}
+
+message GetWatchedAttributesResponse {
+  repeated AttributeRef attributes = 1;
+}

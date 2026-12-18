@@ -1,0 +1,32 @@
+# SPARQL 规则模块配置
+
+server:
+  address: "0.0.0.0"        # gRPC 对外监听地址（供前端/写图谱侧调用）
+  port: 50054               # 规则模块 gRPC 端口
+
+platform:
+  # 平台 HTTP（图谱）地址。enabled=false 时使用假平台（开发联调用）。
+  enabled: false
+  base_url: "http://127.0.0.1:8004/internal/v1"
+  # 鉴权凭据从环境变量读取：
+  #   SPARQL_PLATFORM_TOKEN      平台服务 JWT（scope proxy:gb）
+  #   SPARQL_PLATFORM_SCENE_IDS  逗号分隔的场景 ID
+  token_env: "SPARQL_PLATFORM_TOKEN"
+  scene_ids_env: "SPARQL_PLATFORM_SCENE_IDS"
+  timeout_seconds: 5.0
+
+watch:
+  # 订阅同步：推给写图谱侧（S 端）的 AttributeWatchService。
+  # S 端实现该服务前保持 false（模块可独立运行，订阅同步降级为仅本地索引）。
+  enabled: false
+  address: "127.0.0.1:9105"
+  retry_backoff_seconds: [1, 2, 3]
+  reconcile_interval_seconds: 60   # 全量对账推送周期
+
+executor:
+  workers: 2               # 检查任务 worker 数（SPARQL+webhook 以网络 IO 为主）
+  queue_capacity: 256      # 通知排队上限；满则丢弃本轮并记日志
+  action_max_attempts: 1   # 动作 webhook 最大尝试次数
+
+storage:
+  db_path: "data/sparql_rules.db"
