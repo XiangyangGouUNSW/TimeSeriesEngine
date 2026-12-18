@@ -135,6 +135,22 @@ int main() {
     assert(response.constraint_notification_result().message().find(
                "notification skipped") != std::string::npos);
 
+    // A two-millisecond trailing count expires old samples even though the
+    // project retains them for a full second.
+    auto count = rule;
+    count.constraint_id = "temperature-count";
+    count.rule_set_id = "count";
+    count.upper_bound = 1;
+    count.terms = {{"x", 1.0, 0, core::ConstraintAggregation::Count, 2}};
+    constraint_snapshot.items = {{count, true, "project-a"}};
+    assert(registry.replaceConstraints(constraint_snapshot).code == core::OperationCode::Ok);
+    response = ingest(service, "temperature", 10, 5.0);
+    assert(response.constraint_notification_result().message().find("notification skipped") != std::string::npos);
+    response = ingest(service, "temperature", 11, 5.0);
+    assert(response.constraint_notification_result().message() == "constraint result notification queued");
+    response = ingest(service, "temperature", 13, 5.0);
+    assert(response.constraint_notification_result().message() == "constraint result notification queued");
+
     std::cout << "continuous_constraint_state_test passed\n";
     return 0;
 }

@@ -1157,6 +1157,7 @@ WindowQueryResult WindowService::queryWindowData(
         return result;
     }
 
+    if (query.trailing_ms > 0) window_size = std::min(window_size, query.trailing_ms);
     const auto live_end = *watermark ==
             std::numeric_limits<Timestamp>::max()
         ? *watermark

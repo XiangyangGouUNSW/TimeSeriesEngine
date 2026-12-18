@@ -32,6 +32,11 @@ struct ConstraintRuleProperties {
     std::size_t maximum_sample_offset{0};
 };
 
+inline bool requiresRawWindow(const ConstraintTerm& term) {
+    return term.window_ms != 0 || term.aggregation == ConstraintAggregation::Rate ||
+           term.aggregation == ConstraintAggregation::Latest;
+}
+
 inline bool isWindowAggregation(ConstraintAggregation aggregation) {
     switch (aggregation) {
         case ConstraintAggregation::Sample:
@@ -39,6 +44,9 @@ inline bool isWindowAggregation(ConstraintAggregation aggregation) {
         case ConstraintAggregation::Average:
         case ConstraintAggregation::Maximum:
         case ConstraintAggregation::Minimum:
+        case ConstraintAggregation::Count:
+        case ConstraintAggregation::Rate:
+        case ConstraintAggregation::Latest:
             return true;
     }
     return false;
@@ -50,6 +58,9 @@ inline bool validConstraintAggregation(ConstraintAggregation aggregation) {
         case ConstraintAggregation::Average:
         case ConstraintAggregation::Maximum:
         case ConstraintAggregation::Minimum:
+        case ConstraintAggregation::Count:
+        case ConstraintAggregation::Rate:
+        case ConstraintAggregation::Latest:
             return true;
     }
     return false;
@@ -91,6 +102,10 @@ inline bool validateConstraintRule(
         if (term.variable.empty() || !std::isfinite(term.coefficient)) {
             *error =
                 "constraint terms must contain a variable and finite coefficient";
+            return false;
+        }
+        if (term.window_ms < 0 || (term.window_ms && term.aggregation == ConstraintAggregation::Sample)) {
+            *error = "window_ms must be nonnegative and only applies to aggregates";
             return false;
         }
         if (!validConstraintAggregation(term.aggregation)) {

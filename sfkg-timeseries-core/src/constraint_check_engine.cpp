@@ -117,7 +117,7 @@ bool evaluateRuleAt(
                 term.sample_offset,
                 resolved_term.sample_time,
                 resolved_term.value,
-                term.aggregation});
+                term.aggregation, term.window_ms});
         }
         result->violations.push_back({
             rule.constraint_id,
@@ -202,63 +202,77 @@ bool isMissingMappedSequenceError(const std::string& error) {
         0;
 }
 
-bool buildWindowStatisticsForRule(
-    const ConstraintRule& rule,
-    const WindowData& data,
-    WindowStatisticsData* statistics,
-    std::string* error) {
-    statistics->window_start_time = data.window_start_time;
-    statistics->window_end_time = data.window_end_time;
-    statistics->project_id = data.project_id;
-    statistics->sequence_statistics.clear();
-
-    std::unordered_set<SequenceId> seen;
+bool evaluateRawAggregateRule(
+    const ConstraintRule& rule, const WindowData& data,
+    ConstraintCheckResult* result, std::string* error) {
+    const auto ids = mappedSequencesForRule(rule);
+    std::vector<ResolvedTermValue> values;
     for (const auto& term : rule.terms) {
-        const auto& sequence_id = rule.variable_mapping.at(term.variable);
-        if (!seen.insert(sequence_id).second) {
-            continue;
-        }
-        const auto sequence = data.sequence_values.find(sequence_id);
+        const auto& id = rule.variable_mapping.at(term.variable);
+        const auto sequence = data.sequence_values.find(id);
         if (sequence == data.sequence_values.end()) {
-            *error = "window data does not contain mapped sequence: " +
-                sequence_id;
+            *error = "window data does not contain mapped sequence: " + id;
             return false;
         }
-
+        auto start = data.window_start_time;
+        const auto end = data.window_end_time;
+        if (term.window_ms && end >= std::numeric_limits<Timestamp>::min() + term.window_ms) {
+            start = std::max(start, end - term.window_ms);
+        }
         std::size_t count = 0;
-        long double sum = 0.0L;
+        long double sum = 0;
         double minimum = std::numeric_limits<double>::infinity();
-        double maximum = -std::numeric_limits<double>::infinity();
+        double maximum = -minimum;
+        ResolvedTermValue first, last;
         for (const auto& point : sequence->second) {
-            if (point.time < data.window_start_time ||
-                point.time >= data.window_end_time) {
-                continue;
-            }
-            double value = 0.0;
+            if (point.time < start || point.time >= end) continue;
+            double value;
             if (!numericValue(point.value, &value)) {
-                *error =
-                    "window aggregate constraint values must be finite numeric values";
+                *error = "window aggregate requires finite numeric samples";
                 return false;
             }
+            if (!count || point.time < first.sample_time) first = {point.time, value};
+            if (!count || point.time >= last.sample_time) last = {point.time, value};
             ++count;
-            sum += static_cast<long double>(value);
+            sum += value;
             minimum = std::min(minimum, value);
             maximum = std::max(maximum, value);
         }
-        if (count == 0) {
-            continue;
+        if ((!count && term.aggregation != ConstraintAggregation::Count) ||
+            (term.aggregation == ConstraintAggregation::Rate && first.sample_time == last.sample_time)) {
+            ++result->pending_count;
+            return true;
         }
-        const auto average = static_cast<double>(
-            sum / static_cast<long double>(count));
-        if (!std::isfinite(average)) {
-            *error = "window aggregate average is not finite";
+        ResolvedTermValue resolved{end, 0};
+        switch (term.aggregation) {
+            case ConstraintAggregation::Count: resolved.value = static_cast<double>(count); break;
+            case ConstraintAggregation::Average: resolved.value = static_cast<double>(sum / count); break;
+            case ConstraintAggregation::Minimum: resolved.value = minimum; break;
+            case ConstraintAggregation::Maximum: resolved.value = maximum; break;
+            case ConstraintAggregation::Latest: resolved = last; break;
+            case ConstraintAggregation::Rate:
+                resolved.value = static_cast<double>(
+                    (static_cast<long double>(last.value) - first.value) * 1000 /
+                    (static_cast<long double>(last.sample_time) - first.sample_time));
+                break;
+            case ConstraintAggregation::Sample:
+                *error = "unexpected sample term";
+                return false;
+        }
+        if (!std::isfinite(resolved.value)) {
+            *error = "non-finite aggregate";
             return false;
         }
-        statistics->sequence_statistics.emplace(
-            sequence_id,
-            SequenceWindowStatistics{count, average, maximum, minimum});
+        values.push_back(resolved);
     }
-    return true;
+    std::size_t index = 0;
+    std::vector<ResolvedTermValue> resolved;
+    return evaluateRuleAt(rule, ids, data.window_end_time, 0,
+        [&](const ConstraintTerm&, const SequenceId&, std::size_t,
+            ResolvedTermValue* value, std::string*) {
+            *value = values[index++];
+            return true;
+        }, result, error, &resolved);
 }
 
 bool evaluateAggregateRule(
@@ -267,7 +281,13 @@ bool evaluateAggregateRule(
     ConstraintCheckResult* result,
     std::string* error) {
     const auto mapped_sequences = mappedSequencesForRule(rule);
-    for (const auto& sequence_id : mapped_sequences) {
+    for (const auto& term : rule.terms) {
+        if (internal::requiresRawWindow(term)) {
+            *error = "term requires raw window samples";
+            return false;
+        }
+        const auto& sequence_id = rule.variable_mapping.at(term.variable);
+        if (term.aggregation == ConstraintAggregation::Count) continue;
         if (data.sequence_statistics.find(sequence_id) ==
             data.sequence_statistics.end()) {
             ++result->pending_count;
@@ -288,6 +308,11 @@ bool evaluateAggregateRule(
                 ResolvedTermValue* term_value,
                 std::string* resolve_error) {
             const auto found = data.sequence_statistics.find(sequence_id);
+            if (term.aggregation == ConstraintAggregation::Count) {
+                term_value->value = found == data.sequence_statistics.end() ? 0 : found->second.count;
+                term_value->sample_time = data.window_end_time;
+                return true;
+            }
             if (found == data.sequence_statistics.end() ||
                 found->second.count == 0) {
                 *resolve_error =
@@ -305,7 +330,7 @@ bool evaluateAggregateRule(
                 case ConstraintAggregation::Minimum:
                     term_value->value = found->second.minimum;
                     break;
-                case ConstraintAggregation::Sample:
+                default:
                     *resolve_error =
                         "sample term cannot be evaluated from window statistics";
                     return false;
@@ -373,11 +398,7 @@ ConstraintCheckResult ConstraintCheckEngine::checkConstraints(
         rule_result.project_id = project_id;
         if (properties.kind ==
             internal::ConstraintRuleKind::WindowAggregate) {
-            WindowStatisticsData statistics;
-            if (!buildWindowStatisticsForRule(
-                    rule, data, &statistics, &error) ||
-                !evaluateAggregateRule(
-                    rule, statistics, &rule_result, &error)) {
+            if (!evaluateRawAggregateRule(rule, data, &rule_result, &error)) {
                 return failure(internal::invalidArgument(error));
             }
             outcomes.push_back({&rule, std::move(rule_result)});

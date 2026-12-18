@@ -1172,6 +1172,30 @@ IngestPipelineResult TimeseriesCoreGrpcService::processHotIngest(
                 ConstraintGroupExecution execution;
                 execution.rules.push_back(rule);
                 const auto query_started = std::chrono::steady_clock::now();
+                if (std::any_of(rule.terms.begin(), rule.terms.end(), internal::requiresRawWindow)) {
+                    WindowQuery query;
+                    query.sequence_ids = mapped_sequence_cache.at(rule.constraint_id);
+                    for (const auto& term : rule.terms) {
+                        if (!term.window_ms) {
+                            query.trailing_ms = 0;
+                            break;
+                        }
+                        query.trailing_ms = std::max(query.trailing_ms, term.window_ms);
+                    }
+                    auto window = window_service_.queryWindowData(project_id, query);
+                    const auto started = std::chrono::steady_clock::now();
+                    execution.query_ms = std::chrono::duration<double, std::milli>(started - query_started).count();
+                    if (!isSuccessful(window.operation.code)) {
+                        execution.result.operation = window.operation;
+                        execution.result.satisfied = false;
+                        return execution;
+                    }
+                    for (const auto& id : query.sequence_ids) window.data.sequence_values.try_emplace(id);
+                    execution.result = constraint_engine_.checkConstraints(project_id, {rule}, window.data);
+                    execution.check_ms = std::chrono::duration<double, std::milli>(
+                        std::chrono::steady_clock::now() - started).count();
+                    return execution;
+                }
                 const auto statistics =
                     window_service_.queryWindowStatistics(
                         project_id,

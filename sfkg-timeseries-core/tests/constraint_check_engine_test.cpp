@@ -153,6 +153,34 @@ int main() {
     assert(result.violations.front().term_values[0].aggregation ==
            ConstraintAggregation::Average);
 
+    WindowData irregular;
+    irregular.window_start_time = 0;
+    irregular.window_end_time = 3501;
+    irregular.sequence_values["temperature-1"] = {
+        {0, "temperature-1", 99.0}, {1000, "temperature-1", 10.0},
+        {3500, "temperature-1", 5.0}, {3501, "temperature-1", 100.0}};
+    auto rolling = aggregate;
+    rolling.upper_bound = 0.0;
+    rolling.terms = {{"x", 1, 0, ConstraintAggregation::Count, 2500},
+                     {"x", 1, 0, ConstraintAggregation::Rate, 2501},
+                     {"x", 1, 0, ConstraintAggregation::Latest},
+                     {"x", 1, 0, ConstraintAggregation::Average, 2501}};
+    result = engine.checkConstraints({rolling}, irregular);
+    assert(result.violations.size() == 1);
+    const auto terms = result.violations.front().term_values;
+    assert(terms[0].value == 1 && terms[1].value == -2);
+    assert(terms[2].value == 5 && terms[3].value == 7.5);
+    assert(terms[1].window_ms == 2501);
+    rolling.terms[1].window_ms = 2500;
+    assert(engine.checkConstraints({rolling}, irregular).pending_count == 1);
+    rolling.terms.resize(1);
+    irregular.sequence_values["temperature-1"].clear();
+    rolling.lower_bound = 1;
+    rolling.upper_bound.reset();
+    assert(engine.checkConstraints({rolling}, irregular).violations.size() == 1);
+    rolling.terms.front().window_ms = -1;
+    assert(engine.checkConstraints({rolling}, irregular).operation.code == OperationCode::InvalidArgument);
+
     ConstraintRule mixed_terms = aggregate;
     mixed_terms.constraint_id = "mixed-terms";
     mixed_terms.terms.push_back(

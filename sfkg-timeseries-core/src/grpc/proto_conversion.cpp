@@ -38,6 +38,12 @@ pb::ConstraintAggregation aggregationToProto(
             return pb::CONSTRAINT_AGGREGATION_AVERAGE;
         case ConstraintAggregation::Maximum:
             return pb::CONSTRAINT_AGGREGATION_MAXIMUM;
+        case ConstraintAggregation::Count:
+            return pb::CONSTRAINT_AGGREGATION_COUNT;
+        case ConstraintAggregation::Rate:
+            return pb::CONSTRAINT_AGGREGATION_RATE;
+        case ConstraintAggregation::Latest:
+            return pb::CONSTRAINT_AGGREGATION_LATEST;
         case ConstraintAggregation::Minimum:
             return pb::CONSTRAINT_AGGREGATION_MINIMUM;
     }
@@ -57,6 +63,15 @@ bool aggregationFromProto(
             return true;
         case pb::CONSTRAINT_AGGREGATION_MAXIMUM:
             *target = ConstraintAggregation::Maximum;
+            return true;
+        case pb::CONSTRAINT_AGGREGATION_COUNT:
+            *target = ConstraintAggregation::Count;
+            return true;
+        case pb::CONSTRAINT_AGGREGATION_RATE:
+            *target = ConstraintAggregation::Rate;
+            return true;
+        case pb::CONSTRAINT_AGGREGATION_LATEST:
+            *target = ConstraintAggregation::Latest;
             return true;
         case pb::CONSTRAINT_AGGREGATION_MINIMUM:
             *target = ConstraintAggregation::Minimum;
@@ -128,7 +143,7 @@ bool fromProto(
             term.variable(),
             term.coefficient(),
             static_cast<std::size_t>(term.sample_offset()),
-            aggregation});
+            aggregation, term.window_ms()});
     }
     return true;
 }
@@ -782,6 +797,7 @@ void toProto(
             converted_term->set_sample_offset(term.sample_offset);
             converted_term->set_sample_time(term.sample_time);
             converted_term->set_value(term.value);
+            converted_term->set_window_ms(term.window_ms);
             converted_term->set_aggregation(
                 aggregationToProto(term.aggregation));
         }

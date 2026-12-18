@@ -148,7 +148,10 @@ enum class ConstraintAggregation {
     Sample,
     Average,
     Maximum,
-    Minimum
+    Minimum,
+    Count,
+    Rate,
+    Latest
 };
 
 struct ConstraintTerm {
@@ -156,6 +159,7 @@ struct ConstraintTerm {
     double coefficient{};
     std::size_t sample_offset{};
     ConstraintAggregation aggregation{ConstraintAggregation::Sample};
+    Timestamp window_ms{};
 };
 
 struct ConstraintRule {
@@ -178,6 +182,7 @@ struct ConstraintTermValue {
     Timestamp sample_time{};
     double value{};
     ConstraintAggregation aggregation{ConstraintAggregation::Sample};
+    Timestamp window_ms{};
 };
 
 struct ConstraintViolation {
@@ -237,6 +242,8 @@ struct WindowQuery {
     // point set while retaining the actual live-window bounds as metadata.
     bool preserve_window_bounds{false};
     ProjectId project_id;
+    // Internal constraint queries can restrict the copy to the largest term window.
+    Timestamp trailing_ms{};
 };
 
 struct HistoryQuery {
