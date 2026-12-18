@@ -43,6 +43,9 @@ class AnalysisResultClient:
         source: int,                # pb.ANOMALY_SOURCE_...
         rule_set_id: str = "",
         rule_instance_id: str = "",
+        detection_window: pb.TimeRange | None = None,
+        forecast_times_ms: list[int] | None = None,
+        trigger_basis: str = "",
     ) -> bool:
         """把异常/预警结果发给 S，S 写图谱。成功返回 True。"""
         msg = pb.AnomalyResultMessage(
@@ -56,6 +59,9 @@ class AnalysisResultClient:
             source=source,
             rule_set_id=rule_set_id,
             rule_instance_id=rule_instance_id,
+            detection_window=detection_window,
+            forecast_times_ms=forecast_times_ms,
+            trigger_basis=trigger_basis,
         )
         # 退避重试（首次 + 3 次重试，共 4 次）：单次 deadline = self._timeout（默认 1s），
         # 重试间隔 1s/2s/3s，总重试预算 ≈ 10s（4×1s + 1s+2s+3s）。第 4 次仍无响应才返回

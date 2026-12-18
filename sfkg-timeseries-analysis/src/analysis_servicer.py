@@ -107,13 +107,19 @@ class AnalysisServicer(pb_grpc.TimeseriesAnalysisServiceServicer):
         key 的 @v{ver}，下游（registry/scheduler/engine）无需感知区别。
         """
         task = request.task
+        if task.run_interval_seconds < 0:
+            return _ack(task.task_id, False, pb.ANALYSIS_STATUS_INVALID_REQUEST, "运行周期不能为负")
+        if kind == TaskKind.ANOMALY and task.HasField("history_range"):
+            span = task.history_range
+            if span.start_time_ms >= span.end_time_ms:
+                return _ack(task.task_id, False, pb.ANALYSIS_STATUS_INVALID_REQUEST, "历史区间无效")
         ts = int(getattr(request, "task_timestamp_ms", 0) or 0)
         ver = ts if ts > 0 else int(request.config_version)
         pid = self._resolve_project(request.meta, task)
         old = self._registry.get(pid, task.task_id)
+        changed = old is not None and old.config_version != ver
         self._registry.register(pid, task, kind, ver)
-        if (old is not None and old.config_version != ver
-                and self._engine is not None):
+        if changed and self._engine is not None:
             self._engine.invalidate_task(pid, task.task_id, keep_version=ver)
         logger.info("Sync%s: project=%s task_id=%s version=%d%s 已注册"
                     "（调度器周期执行）",

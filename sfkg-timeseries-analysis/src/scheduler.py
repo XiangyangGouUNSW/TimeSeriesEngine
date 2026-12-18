@@ -65,6 +65,7 @@ class Scheduler(threading.Thread):
         # producer 轮转起点：有界队列 + 固定顺序遍历会让前面任务占死队列、后面饿死，
         # 每 tick 从不同位置开始遍历，饱和时所有任务都有机会进队列（公平性）。
         self._tick_start = 0
+        self._next_run = {}
         # 注意：不能叫 _stop——Thread 内部有同名方法（join 依赖），覆盖会崩
         self._stop_event = threading.Event()
 
@@ -108,9 +109,26 @@ class Scheduler(threading.Thread):
             self._tick_start += 1
             tasks = tasks[start:] + tasks[:start]   # 轮转起点：防固定顺序饿死
         now_ms = int(time.time() * 1000)
+        now = time.monotonic()
+        active = {(r.project_id, r.task_id, r.config_version) for r in tasks}
+        self._next_run = {key: due for key, due in self._next_run.items() if key in active}
         enq_train = enq_infer = skip_due = 0
         for rec in tasks:
             try:
+                period = getattr(rec.task, "run_interval_seconds", 0)
+                if period:
+                    key = (rec.project_id, rec.task_id, rec.config_version)
+                    if now < self._next_run.get(key, 0):
+                        skip_due += 1
+                        continue
+                    train = self.engine.needs_training(rec.task, rec.kind, rec.config_version)
+                    pool = "train" if train else "infer"
+                    if self._enqueue(self._train_queue if train else self._infer_queue,
+                                     self._train_inflight if train else self._infer_inflight, rec, pool):
+                        self._next_run[key] = now + period
+                        enq_train += int(train)
+                        enq_infer += int(not train)
+                    continue
                 if self.engine.needs_training(rec.task, rec.kind,
                                               rec.config_version):
                     if rec.kind == TaskKind.FORECAST:

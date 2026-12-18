@@ -265,7 +265,11 @@ class AnalysisEngine:
                     event_type=pb.ANOMALY_EVENT_TYPE_WARNING,
                     event_time_ms=out_ts[0],
                     sequence_ids=[target],
-                    values=preds[:5],
+                    values=preds,
+                    forecast_times_ms=out_ts,
+                    detection_window=pb.TimeRange(start_time_ms=out_ts[0], end_time_ms=out_ts[-1]),
+                    trigger_basis="预测违反约束：" + ", ".join(dict.fromkeys(
+                        v.constraint_id for v in violations)),
                     # S 端 ForecastTaskConfig 无 warning_rule 字段（只有 AnomalyTaskConfig
                     # 有），预测预警固定默认 MEDIUM。异常事件才映射任务等级名。
                     severity=pb.SEVERITY_MEDIUM,
@@ -452,7 +456,9 @@ class AnalysisEngine:
     def _forecast_key(self, task, ver: int,
                       knowledge_version: str = "") -> str:
         """预测模型缓存 key：项目 + 版本 + 语义知识版本进 key，任一变 → 必然重训。"""
-        return f"{scoped_key(task.project_id, task.task_id)}@v{ver}{self._kv_part(knowledge_version)}"
+        model = getattr(task, "model_key", "").strip().lower()
+        suffix = ":" + model if model in ("dlinear", "patchtst") else ""
+        return f"{scoped_key(task.project_id, task.task_id)}{suffix}@v{ver}{self._kv_part(knowledge_version)}"
 
     def _anomaly_key(self, task, method: str, ver: int,
                      knowledge_version: str = "") -> str:
@@ -537,6 +543,9 @@ class AnalysisEngine:
                         len(history), len(all_ids), target, target_kind)
 
             f = self.cfg.get("forecast_model", {})
+            model_type = getattr(task, "model_key", "").strip().lower()
+            if model_type not in ("dlinear", "patchtst"):
+                model_type = f.get("type", "patchtst")
             if target_kind == "discrete" and not task.feature_sequence_ids:
                 # 自变量类离散（[54]）：无特征 → 保持当前值（预测 = 窗口末值，
                 # 用户 08-13 确认不做计划值查询接口，直接用过去值）。
@@ -559,7 +568,7 @@ class AnalysisEngine:
                     learning_rate=_coerce_float(f.get("learning_rate"), 1e-3),
                     catboost_params=dict(f.get("catboost", {})),
                 )
-            elif f.get("type", "patchtst") == "dlinear":
+            elif model_type == "dlinear":
                 # 合同验收方法（DLinear @ PSM 72 步 m1440 达标）：逐通道线性族，
                 # 同种子完全可复现（seed 固定模型初始化与训练洗牌）。
                 fc = DLinearForecaster(
@@ -609,6 +618,7 @@ class AnalysisEngine:
         防其随版本数缓慢增长。复合键前缀只清本 project 的任务，不误伤他项目。
         """
         self.store.invalidate_task(project_id, task_id, keep_version)
+        self._anomaly_watermarks.pop(scoped_key(project_id, task_id), None)
         with self._train_locks_lock:
             prefix = scoped_key(project_id, task_id)
             stale = [k for k in self._train_locks
@@ -638,6 +648,8 @@ class AnalysisEngine:
             #    等数据增长后自动开始。已就绪的方法只检测、不查数据规模（纯推理）。
             #    本轮一个方法都跑不了 → DATA_NOT_READY；能跑一部分 → SUCCESS + 推迟说明。
             #    查 C 数据规模失败 → 走外层 except 报 FAILED（与预测链路一致）。
+            training_matrix = None
+            detected = []
             run_methods: list[str] = []
             deferred: list[str] = []
             kv = self._knowledge_version(task)
@@ -646,11 +658,16 @@ class AnalysisEngine:
                         self._anomaly_key(task, m, config_version, kv))
                         for m in model_methods):
                     all_ids = list(task.sequence_ids)
-                    scales = {s.sequence_id: s
-                              for s in self.core.get_sequence_data_scale(
-                                  all_ids, project_id=task.project_id)}
-                    counts = {sid: scales.get(sid).point_count if sid in scales else 0
-                              for sid in all_ids}
+                    if task.HasField("history_range"):
+                        span = task.history_range
+                        chunk = self.core.get_history(all_ids, start_time_ms=span.start_time_ms,
+                                                      end_time_ms=span.end_time_ms, project_id=task.project_id)
+                        training_matrix = self._chunk_to_float_matrix(chunk).reshape(-1, len(all_ids))
+                        counts = dict(zip(all_ids, np.isfinite(training_matrix).sum(axis=0)))
+                    else:
+                        scales = {s.sequence_id: s for s in self.core.get_sequence_data_scale(
+                            all_ids, project_id=task.project_id)}
+                        counts = {sid: scales[sid].point_count if sid in scales else 0 for sid in all_ids}
                     for m in model_methods:
                         if self.store.is_ready(
                                 self._anomaly_key(task, m, config_version, kv)):
@@ -686,8 +703,9 @@ class AnalysisEngine:
 
                 # ② 模型检测（模式偏离异常；无模型方法则跳过）。
                 #    推理输入 = 实时窗口对齐矩阵（见 _run_anomaly_models ③）；训练才用历史。
-                detected, step_ms = self._run_anomaly_models(task, run_methods,
-                                                             config_version)
+                detected, step_ms = self._run_anomaly_models(
+                    task, run_methods, config_version,
+                    **({"training_matrix": training_matrix} if training_matrix is not None else {}))
                 for f in detected:
                     finding = pb.AnomalyFinding(
                         anomaly_type=f["anomaly_type"],
@@ -720,6 +738,8 @@ class AnalysisEngine:
                     project_id=task.project_id,
                     event_type=pb.ANOMALY_EVENT_TYPE_ANOMALY,
                     event_time_ms=ts,
+                    detection_window=detected[i].get("detection_window"),
+                    trigger_basis=f"{f.anomaly_type} {f.description}".strip(),
                     sequence_ids=list(task.sequence_ids),
                     values=[f.score] if f.score is not None else [],
                     severity=self._resolve_severity(task.warning_rule,
@@ -865,7 +885,8 @@ class AnalysisEngine:
 
     def _run_anomaly_models(self, task: pb.AnomalyTaskConfig,
                             model_methods: list[str],
-                            config_version: int = 0) -> tuple[list[dict], int]:
+                            config_version: int = 0, *,
+                            training_matrix: np.ndarray | None = None) -> tuple[list[dict], int]:
         """按检测类型复用/训练异常模型，检测模式偏离。
 
         返回 (findings, step_ms)：step_ms = 实时窗口相邻时间戳差
@@ -946,8 +967,10 @@ class AnalysisEngine:
 
         # ③ 拉数据：训练用历史矩阵；检测用实时窗口对齐矩阵（统一 [时间×序列]）。
         #    C 不可达/无数据 → 异常向上抛，run_anomaly 报 FAILED（而不是"没检出"）。
-        history = self._clean_matrix(self._get_history_matrix(task.project_id,
-                                                              seq_ids)) if to_train else None
+        if to_train:
+            if training_matrix is None:
+                training_matrix = self._get_history_matrix(task.project_id, seq_ids)
+            history = self._clean_matrix(training_matrix)
         window = self.core.get_aligned_real_time_window(seq_ids,
                                                         project_id=task.project_id)
         ws = self._window_size
@@ -1000,6 +1023,10 @@ class AnalysisEngine:
                 findings += detected
             except Exception as e:
                 logger.info(f"[engine] 模型 {method} 检测异常：{e}")
+        if times and findings:
+            span = pb.TimeRange(start_time_ms=times[0], end_time_ms=times[-1])
+            for finding in findings:
+                finding["detection_window"] = span
         return findings, step_ms
 
     def _confirmed_historical_events(self,
@@ -1290,7 +1317,7 @@ class AnalysisEngine:
         """
         return cpb.WindowData(
             window_start_time=timestamps[0] if timestamps else 0,
-            window_end_time=timestamps[-1] if timestamps else 0,
+            window_end_time=timestamps[-1] + 1 if timestamps else 0,
             sequences=[cpb.SequenceWindow(
                 sequence_id=target,
                 points=[cpb.TimeValuePoint(
