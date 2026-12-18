@@ -38,6 +38,10 @@ public class TimeseriesEventController {
 
     @PostMapping(value = "/query", consumes = MediaType.APPLICATION_JSON_VALUE, produces = MediaType.APPLICATION_JSON_VALUE)
     public ApiResult<List<EventListVO>> listEventsByJson(@RequestBody EventQueryRequest request) {
+        if (request.getDeviceName() != null &&
+                (request.getRelatedSequences() == null || request.getRelatedSequences().isEmpty())) {
+            return returnSuccess("event list query success", List.of());
+        }
         List<EventListVO> data = eventService.listEvents(request);
         return returnSuccess("event list query success", data);
     }

@@ -7,6 +7,7 @@ import lombok.Data;
 @Data
 public class EventQueryRequest {
     private String projectId;
+    private String deviceName;
 
     private String eventId;
     private String eventType;

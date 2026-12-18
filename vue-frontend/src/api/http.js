@@ -46,7 +46,7 @@ http.interceptors.response.use(
     }
     const detail =
       error.response && error.response.data
-        ? error.response.data.message || JSON.stringify(error.response.data)
+        ? error.response.data.message || error.response.data.detail || JSON.stringify(error.response.data)
         : error.message || '网络请求失败'
     return Promise.reject(new Error(detail))
   }

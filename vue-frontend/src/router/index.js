@@ -19,6 +19,9 @@ const routes = [
     redirect: '/instances',
     meta: { requiresAuth: true },
     children: [
+      { path: 'overview', component: () => import('../views/AnalysisOverview.vue'), meta: { access: true, permission: 'CONFIG_INFO', tasks: true } },
+      { path: 'tables', component: () => import('../views/TimeTables.vue'), meta: { access: true, permission: 'CONFIG_INFO' } },
+      { path: 'kafka', component: () => import('../views/KafkaTasks.vue'), meta: { access: true, permission: 'CONFIG_INFO' } },
       { path: 'instances', component: CrudPage, meta: { permission: 'CONFIG_INFO' }, props: { config: pages.instances } },
       { path: 'categories', component: CrudPage, meta: { permission: 'CONFIG_INFO' }, props: { config: pages.categories } },
       { path: 'constraints', component: CrudPage, meta: { permission: 'CONFIG_INFO' }, props: { config: pages.constraints } },
@@ -59,7 +62,7 @@ router.beforeEach(async (to) => {
       return { path: '/login', query: { redirect: to.fullPath } }
     }
     const permission = to.meta.permission
-    if (permission && !authStore.hasPermission(permission)) {
+    if ((permission && !authStore.hasPermission(permission)) || (to.meta.tasks && !authStore.hasPermission('TASK_INFO'))) {
       return authStore.defaultPath()
     }
   }

@@ -25,6 +25,13 @@ server:
 
 # ── Application config ──────────────────────────────────────────
 timeseries:
+  kafka:
+    consumers-enabled: ${TIMESERIES_KAFKA_CONSUMERS_ENABLED:false}
+    legacy-enabled: ${TIMESERIES_KAFKA_LEGACY_ENABLED:false}
+    task-file: ${TIMESERIES_KAFKA_TASK:}
+    catalog-db: ${TIMESERIES_CATALOG_DB:catalog.local.sqlite3}
+    project-id: ${TIMESERIES_KAFKA_PROJECT_ID:}
+    allowed-brokers: ${TIMESERIES_KAFKA_ALLOWED_BROKERS:}
   local-store-dir: ${TIMESERIES_LOCAL_STORE_DIR:data}
   local-data-file: ${TIMESERIES_LOCAL_DATA_FILE:data/timeseries-data.jsonl}
   data-ingest:
@@ -50,6 +57,7 @@ timeseries:
     device-relation: has_timeseries
     event-relation: involves_sequence
   auth:
+    login-enabled: ${TIMESERIES_AUTH_LOGIN_ENABLED:true}
     user-file: ${TIMESERIES_AUTH_USER_FILE:data/timeseries-users.json}
     bootstrap-username: ${TIMESERIES_AUTH_BOOTSTRAP_USERNAME:}
     bootstrap-password: ${TIMESERIES_AUTH_BOOTSTRAP_PASSWORD:}

@@ -3,11 +3,15 @@ import { computed } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import ProjectBar from '../components/ProjectBar.vue'
 import { authStore } from '../stores/auth'
+import { projectContext } from '../stores/project'
 
 const route = useRoute()
 const router = useRouter()
 
 const nav = [
+  { path: '/overview', label: '分析概况', permission: 'CONFIG_INFO', tasks: true },
+  { path: '/tables', label: '时序表管理', permission: 'CONFIG_INFO' },
+  { path: '/kafka', label: 'Kafka 接入任务', permission: 'CONFIG_INFO' },
   { path: '/instances', label: '实例配置', permission: 'CONFIG_INFO' },
   { path: '/categories', label: '语义类别', permission: 'CONFIG_INFO' },
   { path: '/constraints', label: '语义约束', permission: 'CONFIG_INFO' },
@@ -23,7 +27,8 @@ const nav = [
   { path: '/decision', label: '决策辅助', permission: 'TASK_INFO' },
 ]
 
-const visibleNav = computed(() => nav.filter((item) => authStore.hasPermission(item.permission)))
+const visibleNav = computed(() => nav.filter((item) => authStore.hasPermission(item.permission)
+  && (!item.tasks || authStore.hasPermission('TASK_INFO'))))
 
 async function logout() {
   await authStore.logout()
@@ -52,7 +57,8 @@ async function logout() {
     </aside>
     <main class="content">
       <ProjectBar />
-      <router-view :key="route.path" />
+      <p v-if="route.meta.access && !projectContext.currentProjectId.value">请选择项目</p>
+      <router-view v-else :key="route.meta.access ? route.path + ':' + projectContext.currentProjectId.value : route.path" />
     </main>
   </div>
 </template>
@@ -129,8 +135,17 @@ nav a.active {
 }
 
 .content {
+  min-width: 0;
   flex: 1;
   padding: 20px 24px;
   max-width: 1400px;
+}
+@media (max-width: 760px) {
+  .layout { flex-direction: column; }
+  .sidebar { width: 100%; height: auto; position: static; padding: 10px 0 0; }
+  .brand, .account-bar { display: inline-flex; padding-bottom: 6px; border: 0; }
+  nav { flex-direction: row; overflow-x: auto; white-space: nowrap; }
+  nav a { padding: 10px; }
+  .content { padding: 12px; }
 }
 </style>
