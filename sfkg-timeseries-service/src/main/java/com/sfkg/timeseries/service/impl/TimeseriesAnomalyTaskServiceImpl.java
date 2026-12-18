@@ -246,6 +246,16 @@ public class TimeseriesAnomalyTaskServiceImpl implements TimeseriesAnomalyTaskSe
         if (request.getContextLength() != null && request.getContextLength() <= 0) {
             throw new BusinessException("contextLength must be positive");
         }
+        if (request.getRunIntervalSeconds() != null && request.getRunIntervalSeconds() <= 0) {
+            throw new BusinessException("runIntervalSeconds must be positive");
+        }
+        var start = request.getHistoryStartTime();
+        var end = request.getHistoryEndTime();
+        if ((start == null) != (end == null) || (start != null &&
+                com.sfkg.timeseries.common.ServiceTime.toEpochMillis(start) >=
+                com.sfkg.timeseries.common.ServiceTime.toEpochMillis(end))) {
+            throw new BusinessException("historyStartTime and historyEndTime must form an increasing UTC range");
+        }
         if (request.getSlideStepMs() != null && request.getSlideStepMs() <= 0) {
             throw new BusinessException("slideStepMs must be positive");
         }

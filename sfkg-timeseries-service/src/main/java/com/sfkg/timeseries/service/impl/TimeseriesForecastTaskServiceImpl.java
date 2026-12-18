@@ -250,6 +250,9 @@ public class TimeseriesForecastTaskServiceImpl implements TimeseriesForecastTask
                 }
             }
         }
+        if (request.getRunIntervalSeconds() != null && request.getRunIntervalSeconds() <= 0) {
+            throw new BusinessException("runIntervalSeconds must be positive");
+        }
         if (request.getObservationWindowMs() != null && request.getObservationWindowMs() <= 0) {
             throw new BusinessException("observationWindowMs must be positive");
         }

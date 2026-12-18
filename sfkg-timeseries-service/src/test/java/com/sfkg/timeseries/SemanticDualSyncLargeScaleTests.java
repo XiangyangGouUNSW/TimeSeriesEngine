@@ -314,6 +314,9 @@ class SemanticDualSyncLargeScaleTests {
         assertTrue(anomalyReqs.stream().allMatch(r -> r.getTask().getTaskId().startsWith("p1-")));
         // 每个 P1 任务上下文都携带本设备展开约束，且不含其他设备
         for (AnalysisSyncAnomalyTaskRequest r : anomalyReqs) {
+            assertEquals(120L, r.getTask().getRunIntervalSeconds());
+            assertEquals(3600000L, r.getTask().getHistoryRange().getStartTimeMs());
+            assertEquals(7200000L, r.getTask().getHistoryRange().getEndTimeMs());
             List<String> ctxIds = r.getTask().getSemanticContext().getConstraintIdsList();
             assertEquals(1, ctxIds.size());
             assertTrue(ctxIds.get(0).matches("c-bulk_project-a_d[123]_OT"));
@@ -323,6 +326,7 @@ class SemanticDualSyncLargeScaleTests {
         assertEquals(forecastP1, forecastReqs.size());
         assertTrue(forecastReqs.stream().allMatch(r -> r.getTask().getProjectId().equals(P1)));
         for (AnalysisSyncForecastTaskRequest r : forecastReqs) {
+            assertEquals(60L, r.getTask().getRunIntervalSeconds());
             List<String> ctxIds = r.getTask().getSemanticContext().getConstraintIdsList();
             assertEquals(1, ctxIds.size());
             assertTrue(ctxIds.get(0).matches("c-bulk_project-a_d[123]_OT"));
@@ -536,6 +540,9 @@ class SemanticDualSyncLargeScaleTests {
         task.setProjectId(projectId);
         task.setTaskId(taskId);
         task.setTaskName(taskId);
+        task.setRunIntervalSeconds(120L);
+        task.setHistoryStartTime(java.time.LocalDateTime.of(1970, 1, 1, 1, 0));
+        task.setHistoryEndTime(java.time.LocalDateTime.of(1970, 1, 1, 2, 0));
         task.setSequenceIds(sequenceIds);
         task.setConstraintIds(constraintIds);
         task.setStatus("ENABLE");
@@ -548,6 +555,7 @@ class SemanticDualSyncLargeScaleTests {
         task.setProjectId(projectId);
         task.setTaskId(taskId);
         task.setTaskName(taskId);
+        task.setRunIntervalSeconds(60L);
         task.setForecastObjects(forecastObjects);
         task.setConstraintIds(constraintIds);
         task.setStatus("ENABLE");

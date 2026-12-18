@@ -94,6 +94,9 @@ message AnomalyResultMessage {
   string project_id = 8;
   string rule_set_id = 9;
   string rule_instance_id = 10;
+  TimeRange detection_window = 11; // inclusive sample endpoints
+  repeated int64 forecast_times_ms = 12;
+  string trigger_basis = 13;
 }
 
 // ── Forecast result receiver message ──────────────────────────────
@@ -158,6 +161,8 @@ message AnomalyTaskConfig {
   int32 minimum_points = 8;
   SemanticContext semantic_context = 9;
   string project_id = 10;
+  int64 run_interval_seconds = 11;
+  TimeRange history_range = 12; // training data [start, end)
 }
 
 message ForecastTaskConfig {
@@ -171,6 +176,7 @@ message ForecastTaskConfig {
   string model_key = 8;
   SemanticContext semantic_context = 9;
   string project_id = 10;
+  int64 run_interval_seconds = 11;
 }
 
 message AnalysisSyncAnomalyTaskRequest {

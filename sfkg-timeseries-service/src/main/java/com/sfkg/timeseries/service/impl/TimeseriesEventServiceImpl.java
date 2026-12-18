@@ -1,6 +1,13 @@
 package com.sfkg.timeseries.service.impl;
 
 import java.time.LocalDateTime;
+import java.time.Instant;
+import java.util.Comparator;
+import java.util.Objects;
+import com.sfkg.timeseries.common.ServiceTime;
+import com.sfkg.timeseries.dto.HistoryDataQueryRequest;
+import com.sfkg.timeseries.entity.TimeseriesDataPoint;
+import com.sfkg.timeseries.service.TimeseriesDataService;
 import java.time.format.DateTimeFormatter;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -36,6 +43,7 @@ public class TimeseriesEventServiceImpl implements TimeseriesEventService {
     private static final Set<String> CONFIRM_STATUSES = Set.of("PENDING", "CONFIRMED", "REJECTED");
     private static final Set<String> HANDLE_STATUSES = Set.of("UNHANDLED", "PROCESSING", "HANDLED", "CLOSED");
 
+    private final TimeseriesDataService dataService;
     private final TimeseriesEventMapper eventMapper;
     private final TimeseriesMemoryCache memoryCache;
     private final TimeseriesCacheManager cacheManager;
@@ -43,7 +51,9 @@ public class TimeseriesEventServiceImpl implements TimeseriesEventService {
     public TimeseriesEventServiceImpl(
             TimeseriesEventMapper eventMapper,
             TimeseriesMemoryCache memoryCache,
-            TimeseriesCacheManager cacheManager) {
+            TimeseriesCacheManager cacheManager,
+            TimeseriesDataService dataService) {
+        this.dataService = dataService;
         this.eventMapper = eventMapper;
         this.memoryCache = memoryCache;
         this.cacheManager = cacheManager;
@@ -259,7 +269,52 @@ public class TimeseriesEventServiceImpl implements TimeseriesEventService {
         context.put("diagnosisResult", entity.getDiagnosisResult());
         context.put("diagnosisBasis", entity.getDiagnosisBasis());
         context.put("disposalResult", entity.getDisposalResult());
+        context.put("taskId", entity.getTaskId());
+        context.put("recoveredAt", entity.getRecoveredAt());
+        context.put("triggerBasis", entity.getTriggerBasis() != null ? entity.getTriggerBasis()
+                : entity.getDiagnosisBasis() != null ? entity.getDiagnosisBasis()
+                : entity.getEventDescription() != null ? entity.getEventDescription() : entity.getEventName());
+        var ids = entity.getRelatedSequences();
+        if (ids != null && !ids.isEmpty() && entity.getProjectId() != null && entity.getEventTime() != null) {
+            var prior = memoryCache.listEvents(entity.getProjectId()).stream()
+                    .filter(e -> !Objects.equals(e.getEventId(), entity.getEventId()))
+                    .filter(e -> e.getEventTime() != null && e.getEventTime().isBefore(entity.getEventTime()))
+                    .filter(e -> e.getRelatedSequences() != null && e.getRelatedSequences().stream().anyMatch(ids::contains))
+                    .sorted(Comparator.comparing(TimeseriesEvent::getEventTime).reversed())
+                    .map(this::toListVO).toList();
+            context.put("relatedEvents", prior);
+            addEvidence(entity, context);
+        }
         return context;
+    }
+
+    private void addEvidence(TimeseriesEvent event, Map<String, Object> context) {
+        Long start = event.getWindowStartMs();
+        Long end = event.getWindowEndMs();
+        if (start == null && "CONSTRAINT_CHECK".equals(event.getEventSource())) {
+            start = ServiceTime.toEpochMillis(event.getEventTime());
+            // Until recovery only the trigger sample has a confirmed timestamp.
+            end = event.getRecoveredAt() == null ? start : ServiceTime.toEpochMillis(event.getRecoveredAt());
+        }
+        if (start == null || end == null || end < start) return;
+        context.put("windowStartMs", start);
+        context.put("windowEndMs", end);
+        if (event.getForecastTimesMs() != null) {
+            context.put("curveEvidence", Map.of("source", "forecast", "timestampsMs",
+                    event.getForecastTimesMs(), "values", event.getForecastValues()));
+            return;
+        }
+        HistoryDataQueryRequest query = new HistoryDataQueryRequest();
+        query.setProjectId(event.getProjectId());
+        query.setSequenceIds(event.getRelatedSequences());
+        query.setStartTime(LocalDateTime.ofInstant(Instant.ofEpochMilli(start), ServiceTime.ZONE_ID));
+        query.setEndTime(LocalDateTime.ofInstant(Instant.ofEpochMilli(end), ServiceTime.ZONE_ID).plusNanos(1_000_000));
+        try {
+            List<TimeseriesDataPoint> points = dataService.queryHistoryData(query).getPoints();
+            context.put("curveEvidence", Map.of("source", "history", "points", points == null ? List.of() : points));
+        } catch (RuntimeException ex) {
+            context.put("curveEvidence", Map.of("source", "history", "unavailable", true));
+        }
     }
 
     private boolean matches(EventQueryRequest request, TimeseriesEvent entity) {

@@ -80,6 +80,9 @@ public class ForecastGrpcClient {
         if (task.getObservationWindowMs() != null) {
             configBuilder.setObservationWindowMs(task.getObservationWindowMs());
         }
+        if (task.getRunIntervalSeconds() != null) {
+            configBuilder.setRunIntervalSeconds(task.getRunIntervalSeconds());
+        }
         if (task.getMinimumPoints() != null) {
             configBuilder.setMinimumPoints(task.getMinimumPoints());
         }

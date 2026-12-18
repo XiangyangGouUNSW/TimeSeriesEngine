@@ -18,6 +18,11 @@ public class TimeseriesEvent {
     private String eventDescription;
     private String eventLevel;
     private LocalDateTime eventTime;
+    private Long windowStartMs;
+    private Long windowEndMs;
+    private List<Long> forecastTimesMs;
+    private String triggerBasis;
+    private List<Double> forecastValues;
     private String confirmStatus;
     private String handleStatus;
     private String ruleSetId;

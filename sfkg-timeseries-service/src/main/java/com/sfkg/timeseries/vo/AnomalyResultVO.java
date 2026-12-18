@@ -15,6 +15,10 @@ public class AnomalyResultVO {
     private String anomalyLevel;
     private String eventType;
     private LocalDateTime eventTime;
+    private Long windowStartMs;
+    private Long windowEndMs;
+    private List<Long> forecastTimesMs;
+    private String triggerBasis;
     private String source;
     private List<String> constraintIds;
     private String ruleSetId;

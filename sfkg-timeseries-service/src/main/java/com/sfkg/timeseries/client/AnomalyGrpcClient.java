@@ -82,6 +82,14 @@ public class AnomalyGrpcClient {
         if (task.getSlideStepMs() != null) {
             configBuilder.setSlideStepMs(task.getSlideStepMs());
         }
+        if (task.getRunIntervalSeconds() != null) {
+            configBuilder.setRunIntervalSeconds(task.getRunIntervalSeconds());
+        }
+        if (task.getHistoryStartTime() != null && task.getHistoryEndTime() != null) {
+            configBuilder.getHistoryRangeBuilder()
+                    .setStartTimeMs(com.sfkg.timeseries.common.ServiceTime.toEpochMillis(task.getHistoryStartTime()))
+                    .setEndTimeMs(com.sfkg.timeseries.common.ServiceTime.toEpochMillis(task.getHistoryEndTime()));
+        }
         if (task.getMinimumPoints() != null) {
             configBuilder.setMinimumPoints(task.getMinimumPoints());
         }

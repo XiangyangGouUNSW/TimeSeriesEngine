@@ -9,6 +9,9 @@ public class AnomalyTaskSaveRequest {
 
     private String taskId;
     private String taskName;
+    private Long runIntervalSeconds;
+    private java.time.LocalDateTime historyStartTime;
+    private java.time.LocalDateTime historyEndTime;
     private List<String> sequenceIds;
     private List<String> methods;
     private String warningRule;

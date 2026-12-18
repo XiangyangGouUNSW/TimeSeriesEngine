@@ -103,6 +103,24 @@ class IngestTest(unittest.TestCase):
         self.assertEqual(paths, ["/api/timeseries/instances/query", "/api/timeseries/instances",
                                  "/api/timeseries/data/ingest/confirmed"])
 
+    def test_task_windows_and_event_evidence(self):
+        upstream = Mock()
+        upstream.request.return_value = {"semanticContext": {"windowStartMs": 123}}
+        with patch("main.load_task", return_value=self.task), patch(
+            "main.service_session", return_value=nullcontext(upstream)
+        ), patch.dict(os.environ, {"TIMESERIES_FASTAPI_TOKEN": "test-token"}), TestClient(app) as client:
+            for route, body in [
+                ("forecast-tasks", {"runIntervalSeconds": 60, "modelKey": "DLinear"}),
+                ("anomaly-tasks", {"runIntervalSeconds": 120, "historyStartTime": "2026-01-01T00:00:00",
+                                   "historyEndTime": "2026-01-02T00:00:00"}),
+                ("events/detail", {"eventId": "e"}),
+            ]:
+                path = "/api/timeseries/" + route
+                response = client.post(path, json=dict(body, projectId="other"),
+                                       headers={"Authorization": "Bearer test-token"})
+                upstream.request.assert_called_with("POST", path, dict(body, projectId=self.task.projectId))
+                self.assertEqual(response.json()["data"], upstream.request.return_value)
+
     def test_device_detail_and_manual_routes_are_project_scoped(self):
         def respond(request):
             body = json.loads(request.content)

@@ -6,6 +6,7 @@ import { toastError, toastSuccess } from '../composables/toast'
 import { useRefOptions } from '../composables/refOptions'
 import FieldInput from './FieldInput.vue'
 import RefInput from './RefInput.vue'
+import EventEvidence from './EventEvidence.vue'
 import ResultViewer from './ResultViewer.vue'
 import ConstraintOrGroupForm from './ConstraintOrGroupForm.vue'
 import { projectContext, withCurrentProject } from '../stores/project'
@@ -146,6 +147,22 @@ const REF_SOURCES = {
   task: { loader: null, idKey: 'taskId', labelKey: 'taskName' }, // 异常+预测任务合并
 }
 const refOptions = reactive({})
+const deviceFilter = ref('')
+const taskDevices = computed(() => {
+  if (!['/api/timeseries/forecast-tasks', '/api/timeseries/anomaly-tasks'].includes(base.value)) return []
+  const devices = new Map()
+  for (const option of refOptions.instance || []) {
+    if (option.deviceId) devices.set(option.deviceId, option.deviceName || option.deviceId)
+  }
+  return Array.from(devices)
+})
+watch([base, () => projectContext.currentProjectId.value], () => { deviceFilter.value = '' })
+
+function fieldOptions(field) {
+  const options = refOptions[field.refType] || []
+  if (!deviceFilter.value || !['forecastObjects', 'sequenceIds'].includes(field.name)) return options
+  return options.filter(o => o.deviceId === deviceFilter.value)
+}
 
 function refTypesNeeded() {
   const types = new Set()
@@ -192,7 +209,9 @@ async function loadRefOptions() {
         .filter((it) => it && it[idKey])
         .map((it) => ({
           value: it[idKey],
-          label: it[labelKey] || it[idKey],
+          deviceId: it.deviceInstanceId,
+          deviceName: it.deviceName,
+          label: [it.deviceName, it[labelKey] || it[idKey]].filter(Boolean).join(' / '),
         }))
     } catch (e) {
       refOptions[type] = []
@@ -462,6 +481,7 @@ function detailRows() {
   for (const [key, value] of Object.entries(detailData.value || {})) {
     if (value && typeof value === 'object' && !Array.isArray(value)) {
       for (const [k2, v2] of Object.entries(value)) {
+        if (key === 'semanticContext' && ['curveEvidence', 'relatedEvents', 'windowStartMs', 'windowEndMs'].includes(k2)) continue
         rows.push([`${key}.${k2}`, formatDetailValue(v2)])
       }
     } else {
@@ -513,7 +533,7 @@ function fillFromRow(row) {
       form[f.name] = list
     }
     else if (f.type === 'json') form[f.name] = JSON.stringify(v, null, 2)
-    else if (f.type === 'datetime') form[f.name] = String(v).slice(0, 16)
+    else if (f.type === 'datetime') form[f.name] = String(v).slice(0, 23)
     else form[f.name] = v
   }
   editing.value = true
@@ -600,11 +620,17 @@ async function onBatchCreated() {
       <div v-if="!config.hideForm && (!config.editOnly || editing)" class="card">
         <h3>{{ editing ? '编辑' : '新增' }} {{ config.title }}</h3>
         <div class="grid">
+          <label v-if="taskDevices.length" class="field">按设备选择测点
+            <select v-model="deviceFilter">
+              <option value="">全部设备</option>
+              <option v-for="[id, name] in taskDevices" :key="id" :value="id">{{ name }}（{{ id }}）</option>
+            </select>
+          </label>
           <FieldInput
             v-for="f in config.fields"
             :key="f.name"
             :field="f"
-            :options="f.refType ? refOptions[f.refType] || [] : []"
+            :options="fieldOptions(f)"
             :category-options="f.categoryRefType ? refOptions[f.categoryRefType] || [] : []"
             v-model="form[f.name]"
           />
@@ -730,6 +756,7 @@ async function onBatchCreated() {
           <button class="modal-close" @click="detailModalVisible = false">×</button>
         </div>
         <div class="modal-body">
+          <EventEvidence v-if="detailData?.semanticContext" :context="detailData.semanticContext" />
           <table v-if="detailRows().length">
             <tbody>
               <tr v-for="(r, i) in detailRows()" :key="i">

@@ -31,6 +31,8 @@ function onInput(e) {
       @change="onInput"
     >
       <option value=""></option>
+      <option v-if="field.name === 'modelKey' && modelValue && !field.options.includes(modelValue)"
+              :value="modelValue">{{ modelValue }}</option>
       <option v-for="o in field.options" :key="typeof o === 'object' ? o.value : o" :value="typeof o === 'object' ? o.value : o">
         {{ typeof o === 'object' ? o.label : o }}
       </option>
@@ -73,7 +75,7 @@ function onInput(e) {
 
     <input
       v-else-if="field.type === 'datetime'"
-      type="datetime-local"
+      type="datetime-local" step="0.001"
       :value="modelValue"
       @input="onInput"
     />

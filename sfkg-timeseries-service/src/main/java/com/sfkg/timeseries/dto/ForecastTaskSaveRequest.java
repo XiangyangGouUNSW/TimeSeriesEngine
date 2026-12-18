@@ -12,6 +12,7 @@ public class ForecastTaskSaveRequest {
 
     private String taskId;
     private String taskName;
+    private Long runIntervalSeconds;
     private List<String> forecastObjects;
     private List<String> featureSequenceIds;
     private String forecastHorizon;

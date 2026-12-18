@@ -88,6 +88,14 @@ public class AnomalyResultReceiverGrpcService
             vo.setEventTime(entity.getEventTime());
             vo.setSource(entity.getSource());
             vo.setValues(entity.getValues());
+            if (request.hasDetectionWindow()) {
+                vo.setWindowStartMs(request.getDetectionWindow().getStartTimeMs());
+                vo.setWindowEndMs(request.getDetectionWindow().getEndTimeMs());
+            }
+            vo.setTriggerBasis(emptyToNull(request.getTriggerBasis()));
+            if (request.getForecastTimesMsCount() > 0) {
+                vo.setForecastTimesMs(List.copyOf(request.getForecastTimesMsList()));
+            }
             vo.setRuleSetId(emptyToNull(request.getRuleSetId()));
             vo.setRuleInstanceId(emptyToNull(request.getRuleInstanceId()));
             if (entity.getTaskId() != null) {
@@ -164,6 +172,14 @@ public class AnomalyResultReceiverGrpcService
                     event.setEventLevel("MEDIUM");
                     event.setEventTime(entity.getGeneratedAt());
                     event.setRelatedSequences(entity.getSequenceIds());
+                    event.setTriggerBasis(entity.getMessage());
+                    if (entity.getTimestampsMs() != null && !entity.getTimestampsMs().isEmpty()) {
+                        var times = entity.getTimestampsMs();
+                        event.setForecastTimesMs(times);
+                        event.setForecastValues(entity.getValues());
+                        event.setWindowStartMs(times.get(0));
+                        event.setWindowEndMs(times.get(times.size() - 1));
+                    }
                     event.setConfirmStatus("PENDING");
                     event.setHandleStatus("UNHANDLED");
                     LocalDateTime now = LocalDateTime.now();
@@ -243,6 +259,13 @@ public class AnomalyResultReceiverGrpcService
 
     private void validateAnomalyResult(AnomalyResultMessage request) {
         ProjectIdValidator.require(request.getProjectId());
+        if (request.hasDetectionWindow() && request.getDetectionWindow().getStartTimeMs()
+                > request.getDetectionWindow().getEndTimeMs()) {
+            throw new IllegalArgumentException("invalid detection window");
+        }
+        if (request.getForecastTimesMsCount() > 0 && request.getForecastTimesMsCount() != request.getValuesCount()) {
+            throw new IllegalArgumentException("forecast timestamps and values must have equal lengths");
+        }
         if (request.getEventTimeMs() <= 0) {
             throw new IllegalArgumentException("anomaly result eventTimeMs must be positive");
         }

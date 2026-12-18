@@ -153,6 +153,15 @@ public class TimeseriesAnomalyResultServiceImpl implements TimeseriesAnomalyResu
         event.setTaskId(result != null ? result.getTaskId() : null);
         event.setEventLevel(stripSeverityPrefix(result == null ? null : result.getAnomalyLevel()));
         event.setRelatedSequences(seqIds);
+        if (result != null) {
+            event.setTriggerBasis(result.getTriggerBasis());
+            event.setWindowStartMs(result.getWindowStartMs());
+            event.setWindowEndMs(result.getWindowEndMs());
+            if (result.getForecastTimesMs() != null) {
+                event.setForecastTimesMs(result.getForecastTimesMs());
+                event.setForecastValues(result.getValues());
+            }
+        }
         event.setRelatedRules(result != null ? result.getConstraintIds() : null);
         event.setRuleSetId(result != null ? result.getRuleSetId() : null);
         event.setRuleInstanceId(result != null ? result.getRuleInstanceId() : null);
@@ -219,7 +228,8 @@ public class TimeseriesAnomalyResultServiceImpl implements TimeseriesAnomalyResu
             sb.append(" with severity ").append(stripSeverityPrefix(result.getAnomalyLevel()));
         }
         if (result.getValues() != null && !result.getValues().isEmpty()) {
-            sb.append(", values: ").append(result.getValues());
+            var values = result.getValues();
+            sb.append(", values: ").append(values.subList(0, Math.min(5, values.size())));
         }
         if (result.getConstraintIds() != null && !result.getConstraintIds().isEmpty()) {
             sb.append(", triggered constraints: ").append(String.join(", ", result.getConstraintIds()));
