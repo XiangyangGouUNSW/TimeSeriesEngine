@@ -19,7 +19,7 @@ import org.mockito.ArgumentCaptor;
 
 class GraphInstanceServiceTests {
     @Test
-    void graphResolvedIdsArePersistedAndGraphFailureRestoresCache() {
+    void instanceSaveQueuesGraphBindingWithoutWaitingForRemoteWrite() {
         TimeseriesMemoryCache cache = new TimeseriesMemoryCache();
         TimeseriesCategory category = new TimeseriesCategory();
         category.setProjectId("p1"); category.setCategoryId("c1");
@@ -29,23 +29,21 @@ class GraphInstanceServiceTests {
         var core = mock(TimeseriesCoreGrpcClient.class);
         var graph = mock(DeviceGraphSyncService.class);
         when(core.syncInstanceConfig(any())).thenReturn(SyncResult.of(true, "ok"));
+        when(graph.prepareInstanceBinding(any(), isNull())).thenReturn(true);
         var service = new TimeseriesInstanceServiceImpl(mapper, cache, mock(TimeseriesCacheManager.class), core);
         service.setGraphSync(graph);
-        doAnswer(invocation -> {
-            TimeseriesInstanceConfig instance = invocation.getArgument(0);
-            instance.setDeviceInstanceId("device-id"); instance.setTimeseriesNodeId("ts-id");
-            return null;
-        }).when(graph).bindInstance(any(), isNull());
+
         InstanceConfigSaveRequest request = request("s1");
         assertEquals("s1", service.createInstanceConfig(request));
         ArgumentCaptor<TimeseriesInstanceConfig> saved = ArgumentCaptor.forClass(TimeseriesInstanceConfig.class);
         verify(mapper).insert(saved.capture());
-        assertEquals("ts-id", saved.getValue().getTimeseriesNodeId());
+        verify(graph).enqueuePreparedBinding(saved.getValue());
+        verify(graph, never()).bindInstance(any(), any());
         assertEquals("g1", saved.getValue().getGraphId());
         assertEquals("pump", saved.getValue().getDeviceName());
 
         clearInvocations(mapper, core);
-        doThrow(new BusinessException("graph lookup failed")).when(graph).bindInstance(any(), isNull());
+        doThrow(new BusinessException("graph binding invalid")).when(graph).prepareInstanceBinding(any(), isNull());
         assertThrows(BusinessException.class, () -> service.createInstanceConfig(request("s2")));
         assertNull(cache.getInstanceBySequenceId("p1", "s2"));
         verifyNoInteractions(mapper, core);

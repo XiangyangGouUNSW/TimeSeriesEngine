@@ -129,6 +129,20 @@ const REF_SOURCES = {
   event: { loader: (projectId) => api.queryEvents({ projectId }), idKey: 'eventId', labelKey: 'eventName' },
   anomalyTask: { loader: (projectId) => api.queryAnomalyTasks({ projectId }), idKey: 'taskId', labelKey: 'taskName' },
   forecastTask: { loader: (projectId) => api.queryForecastTasks({ projectId }), idKey: 'taskId', labelKey: 'taskName' },
+  ruleSetInstance: {
+    loader: async (projectId) => {
+      const res = await api.queryConstraintGroups({ projectId })
+      const list = (res.data || [])
+        .filter((g) => g && g.ruleSetId && g.ruleInstanceId)
+        .map((g) => ({
+          key: `${g.ruleSetId}::${g.ruleInstanceId}`,
+          label: `${g.ruleSetId} / ${g.ruleInstanceId}`,
+        }))
+      return { data: list }
+    },
+    idKey: 'key',
+    labelKey: 'label',
+  },
   task: { loader: null, idKey: 'taskId', labelKey: 'taskName' }, // 异常+预测任务合并
 }
 const refOptions = reactive({})
@@ -240,16 +254,22 @@ function buildPayload(fields, src) {
     if (f.type === 'array' || f.type === 'refs') {
       v = String(v).split(/[\s,，;]+/).map((s) => s.trim()).filter(Boolean)
       if (!v.length) continue
-      // 形如 ruleSetId::ruleInstanceId 的组合值 → 对象数组
+      // 形如 ruleSetId::ruleInstanceId 的组合值 → 对象数组，且必须成对完整
       if (f.type === 'refs' && Array.isArray(f.pairKeys)) {
-        v = v.map((token) => {
-          const parts = String(token).split('::')
+        const pairs = []
+        for (const token of v) {
+          const parts = String(token).split('::').map((s) => s.trim())
+          if (parts.length !== f.pairKeys.length || parts.some((s) => !s)) {
+            toastError(`字段「${f.label}」需选择完整的 ${f.pairKeys.join(' + ')}`)
+            return null
+          }
           const item = {}
           f.pairKeys.forEach((key, idx) => {
-            item[key] = parts[idx] === undefined ? '' : parts[idx]
+            item[key] = parts[idx]
           })
-          return item
-        })
+          pairs.push(item)
+        }
+        v = pairs
       }
     } else if (f.type === 'number') {
       v = Number(v)

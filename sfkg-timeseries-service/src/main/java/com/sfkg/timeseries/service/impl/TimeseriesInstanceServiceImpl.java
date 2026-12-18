@@ -6,6 +6,8 @@ import java.util.Objects;
 import java.util.Set;
 import java.util.stream.Collectors;
 
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import org.springframework.beans.BeanUtils;
 import org.springframework.stereotype.Service;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -33,6 +35,7 @@ import com.sfkg.timeseries.vo.InstanceConfigVO;
 @Service
 public class TimeseriesInstanceServiceImpl implements TimeseriesInstanceService {
 
+    private static final Logger LOG = LoggerFactory.getLogger(TimeseriesInstanceServiceImpl.class);
     private static final Set<String> VALID_DATA_TYPES = Set.of("double", "int64", "bool", "string");
     private static final Set<String> VALID_SERIES_KINDS = Set.of("CONTINUOUS", "DISCRETE", "CATEGORICAL");
     private static final Set<String> VALID_ACCESS_STATUSES = Set.of("ENABLE", "DISABLE", "ENABLED", "DISABLED");
@@ -151,8 +154,10 @@ public class TimeseriesInstanceServiceImpl implements TimeseriesInstanceService 
             return e;
         });
 
+        boolean graphBindingPending = false;
         try {
-            if (graphSync != null) graphSync.bindInstance(entity, previous);
+            // 图谱远端调用改为异步：这里只做本地校验和字段规范化，不访问 GraphAPI。
+            if (graphSync != null) graphBindingPending = graphSync.prepareInstanceBinding(entity, previous);
             DownstreamSyncValidator.requireSuccess("Core", coreGrpcClient.syncInstanceConfig(entity));
 
             // Re-sync relations that reference this instance's category (for category-level expansion)
@@ -186,6 +191,16 @@ public class TimeseriesInstanceServiceImpl implements TimeseriesInstanceService 
         } catch (RuntimeException exception) {
             restoreInstanceCache(entity.getProjectId(), sequenceId, previous);
             throw exception;
+        }
+
+        // 实例已保存成功后再入队，失败时由后台调度重试，不阻塞前端请求。
+        if (graphBindingPending && graphSync != null) {
+            try {
+                graphSync.enqueuePreparedBinding(entity);
+            } catch (RuntimeException exception) {
+                LOG.warn("Graph binding enqueue failed after instance save: project={} sequence={} reason={}",
+                        entity.getProjectId(), sequenceId, exception.getMessage());
+            }
         }
 
         return sequenceId;

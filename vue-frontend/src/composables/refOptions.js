@@ -7,20 +7,17 @@ export const REF_SOURCES = {
   category: { loader: (projectId) => api.queryCategories({ projectId }), idKey: 'categoryId', labelKey: 'categoryName' },
   instance: { loader: (projectId) => api.queryInstances({ projectId }), idKey: 'sequenceId', labelKey: 'instanceName' },
   constraint: { loader: (projectId) => api.queryConstraints({ projectId }), idKey: 'constraintId', labelKey: 'constraintName' },
-  // 规则实例：从当前项目约束里取 (ruleSetId, ruleInstanceId) 去重
+  // 规则实例：直接取约束组查询结果中的 (ruleSetId, ruleInstanceId) 组合，
+  // 过滤掉缺少规则实例标识的旧数据，避免出现只能选到规则组的选项
   ruleSetInstance: {
     loader: async (projectId) => {
-      const res = await api.queryConstraints({ projectId })
-      const seen = new Set()
-      const list = []
-      for (const c of res.data || []) {
-        if (!c.ruleSetId) continue
-        const instanceId = c.ruleInstanceId || ''
-        const key = `${c.ruleSetId}::${instanceId}`
-        if (seen.has(key)) continue
-        seen.add(key)
-        list.push({ key, label: instanceId ? `${c.ruleSetId} / ${instanceId}` : c.ruleSetId })
-      }
+      const res = await api.queryConstraintGroups({ projectId })
+      const list = (res.data || [])
+        .filter((g) => g && g.ruleSetId && g.ruleInstanceId)
+        .map((g) => ({
+          key: `${g.ruleSetId}::${g.ruleInstanceId}`,
+          label: `${g.ruleSetId} / ${g.ruleInstanceId}`,
+        }))
       return { data: list }
     },
     idKey: 'key',

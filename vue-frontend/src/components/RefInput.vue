@@ -28,6 +28,18 @@ const selected = computed(() =>
     .filter(Boolean)
 )
 
+const placeholder = computed(() => {
+  if (!props.multiple) return props.field.placeholder
+  return props.field.placeholder || (props.field.allowCustom === false
+    ? '从下拉选项中选择，可多选'
+    : '输入后回车/逗号或选择候选，可多选')
+})
+
+function labelFor(value) {
+  const opt = props.options.find((o) => String(o.value) === String(value))
+  return (opt && opt.label) || value
+}
+
 // 字串匹配（包含即命中）：仅返回匹配项，未匹配的不渲染（紧挨显示，无空位）
 const suggestions = computed(() => {
   const t = text.value.trim().toLowerCase()
@@ -54,6 +66,7 @@ function select(opt) {
 }
 
 function commitText() {
+  if (props.field.allowCustom === false) return
   const v = text.value.trim()
   if (!v) return
   if (!selected.value.includes(v)) {
@@ -121,14 +134,14 @@ function remove(item) {
 <template>
   <div ref="root" class="ref-input">
     <div v-if="multiple" class="chips">
-      <span v-for="item in selected" :key="item" class="chip">
-        {{ item }}
+      <span v-for="item in selected" :key="item" class="chip" :title="item">
+        {{ labelFor(item) }}
         <button type="button" class="chip-x" title="移除" @click="remove(item)">×</button>
       </span>
     </div>
     <input
       :value="multiple ? text : modelValue"
-      :placeholder="multiple ? field.placeholder || '输入后回车/逗号或选择候选，可多选' : field.placeholder"
+      :placeholder="placeholder"
       @input="onInput"
       @focus="onFocus"
       @keydown="onKeydown"

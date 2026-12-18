@@ -334,7 +334,7 @@ export const pages = {
       { name: 'observationWindowMs', label: '观测窗口', type: 'number', unit: '毫秒' },
       { name: 'minimumPoints', label: '最小点数', type: 'number', unit: '点' },
       { name: 'modelKey', label: '模型Key', type: 'text' },
-      { name: 'ruleSetInstances', label: '规则实例（规则组 / 实例）', type: 'refs', refType: 'ruleSetInstance', pairKeys: ['ruleSetId', 'ruleInstanceId'], full: true, hint: '由前端显式指定规则实例，服务端不再展开' },
+      { name: 'ruleSetInstances', label: '规则实例（规则组 / 实例）', type: 'refs', refType: 'ruleSetInstance', pairKeys: ['ruleSetId', 'ruleInstanceId'], allowCustom: false, full: true, hint: '从已有规则实例中多选；必须成对选择 ruleSetId + ruleInstanceId（显示为 规则组 / 实例）' },
       { name: 'constraintIds', label: '约束ID', type: 'refs', refType: 'constraint', hint: '兼容旧配置，可多选' },
       { name: 'warningRule', label: '危险等级', type: 'text', hint: '预留字段：预测预警当前固定 MEDIUM，P 端不会下发该字段' },
       { name: 'status', label: '状态', type: 'select', options: EFFECTIVE_STATUS },

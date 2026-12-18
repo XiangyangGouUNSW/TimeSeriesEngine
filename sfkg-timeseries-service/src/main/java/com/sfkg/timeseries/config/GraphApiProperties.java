@@ -17,6 +17,7 @@ public class GraphApiProperties {
     private long timeoutMillis = 5000;
     private long updateIntervalMillis = 10000;
     private int eventBatchSize = 100;
+    private int bindingBatchSize = 20;
     private String timeseriesType = "timeseries";
     private String eventType = "event";
     private String deviceRelation = "has_timeseries";

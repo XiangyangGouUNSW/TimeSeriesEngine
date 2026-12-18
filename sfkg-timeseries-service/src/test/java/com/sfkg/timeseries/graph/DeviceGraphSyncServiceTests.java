@@ -12,7 +12,9 @@ import com.sfkg.timeseries.config.GraphApiProperties;
 import com.sfkg.timeseries.dto.TimeseriesDataSaveRequest.IngestPointDTO;
 import com.sfkg.timeseries.entity.TimeseriesEvent;
 import com.sfkg.timeseries.entity.TimeseriesInstanceConfig;
+import com.sfkg.timeseries.mapper.GraphBindingOutbox;
 import com.sfkg.timeseries.mapper.GraphEventOutbox;
+import com.sfkg.timeseries.mapper.TimeseriesInstanceConfigMapper;
 import java.nio.file.Path;
 import java.time.LocalDateTime;
 import java.util.List;
@@ -54,6 +56,49 @@ class DeviceGraphSyncServiceTests {
         assertEquals("ts-id", instance.getTimeseriesNodeId());
         verify(client).updateAttributes("g1", device, Map.of("temperature", ""));
         verify(client).link("g1", List.of(GraphApiClient.relation("device-id", "ts-id", "has_timeseries")));
+    }
+
+    @Test
+    void queuesBindingAndPersistsResolvedIdsAfterAsyncFlush() {
+        TimeseriesInstanceConfig current = instance("p1", "s1", "temperature");
+        current.setTimeseriesNodeId(null);
+        cache.putInstanceConfig(current);
+        GraphBindingOutbox bindingOutbox = new GraphBindingOutbox(directory.toString());
+        TimeseriesInstanceConfigMapper mapper = mock(TimeseriesInstanceConfigMapper.class);
+        service.setBindingOutbox(bindingOutbox);
+        service.setInstanceConfigMapper(mapper);
+        when(client.findEntity("g1", "pump_temperature_sequence")).thenReturn(Optional.empty());
+        when(client.createEntity(eq("g1"), eq("pump_temperature_sequence"), eq("timeseries"), anyMap()))
+                .thenReturn(new GraphApiClient.Entity("ts-id", "pump_temperature_sequence", "timeseries", "",
+                        Map.of("projectId", "p1", "sequenceId", "s1")));
+
+        TimeseriesInstanceConfig queued = instance("p1", "s1", "temperature");
+        queued.setTimeseriesNodeId(null);
+        service.enqueuePreparedBinding(queued);
+        assertEquals(1, bindingOutbox.pending(10).size());
+
+        service.flushBindings();
+
+        assertTrue(bindingOutbox.pending(10).isEmpty());
+        TimeseriesInstanceConfig updated = cache.getInstanceBySequenceId("p1", "s1");
+        assertEquals("device-id", updated.getDeviceInstanceId());
+        assertEquals("ts-id", updated.getTimeseriesNodeId());
+        verify(mapper).insert(updated);
+    }
+
+    @Test
+    void failedAsyncBindingRemainsPendingForNextFlush() {
+        cache.putInstanceConfig(instance("p1", "s1", "temperature"));
+        GraphBindingOutbox bindingOutbox = new GraphBindingOutbox(directory.toString());
+        service.setBindingOutbox(bindingOutbox);
+        when(client.findEntity("g1", "pump")).thenThrow(new BusinessException("graph unavailable"));
+
+        TimeseriesInstanceConfig queued = instance("p1", "s1", "temperature");
+        queued.setTimeseriesNodeId(null);
+        service.enqueuePreparedBinding(queued);
+        service.flushBindings();
+
+        assertEquals(1, bindingOutbox.pending(10).size());
     }
 
     @Test

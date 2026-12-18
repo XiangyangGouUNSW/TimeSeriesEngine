@@ -9,7 +9,9 @@ import com.sfkg.timeseries.config.GraphApiProperties;
 import com.sfkg.timeseries.dto.TimeseriesDataSaveRequest.IngestPointDTO;
 import com.sfkg.timeseries.entity.TimeseriesEvent;
 import com.sfkg.timeseries.entity.TimeseriesInstanceConfig;
+import com.sfkg.timeseries.mapper.GraphBindingOutbox;
 import com.sfkg.timeseries.mapper.GraphEventOutbox;
+import com.sfkg.timeseries.mapper.TimeseriesInstanceConfigMapper;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
@@ -20,6 +22,7 @@ import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.context.event.EventListener;
 import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Service;
@@ -32,6 +35,8 @@ public class DeviceGraphSyncService {
     private final TimeseriesMemoryCache cache;
     private final GraphEventOutbox outbox;
     private final ObjectMapper json;
+    private GraphBindingOutbox bindingOutbox;
+    private TimeseriesInstanceConfigMapper instanceConfigMapper;
     private final Object[] deviceLocks = new Object[64];
     private final Map<SequenceKey, SampleState> samples = new ConcurrentHashMap<>();
 
@@ -45,15 +50,36 @@ public class DeviceGraphSyncService {
         for (int i = 0; i < deviceLocks.length; i++) deviceLocks[i] = new Object();
     }
 
+    @Autowired
+    public void setBindingOutbox(GraphBindingOutbox bindingOutbox) {
+        this.bindingOutbox = bindingOutbox;
+    }
+
+    @Autowired
+    public void setInstanceConfigMapper(TimeseriesInstanceConfigMapper instanceConfigMapper) {
+        this.instanceConfigMapper = instanceConfigMapper;
+    }
+
+    /** 同步绑定入口，保留给需要立即完成图谱写入的调用方。 */
     public void bindInstance(TimeseriesInstanceConfig instance, TimeseriesInstanceConfig previous) {
+        if (!prepareInstanceBinding(instance, previous)) return;
+        bindPreparedInstance(instance);
+    }
+
+    /**
+     * 本地校验并规范化图谱绑定字段，不访问 GraphAPI。
+     * 返回 true 表示该实例配置了完整图谱绑定，可以在主请求结束后异步入队。
+     */
+    public boolean prepareInstanceBinding(TimeseriesInstanceConfig instance, TimeseriesInstanceConfig previous) {
         if (!present(instance.getGraphId()) && !present(instance.getDeviceName())
                 && !present(instance.getAttributeName()) && previous != null && hasBinding(previous)) {
             instance.setGraphId(previous.getGraphId());
             instance.setDeviceName(previous.getDeviceName());
             instance.setAttributeName(previous.getAttributeName());
         }
-        boolean any = present(instance.getGraphId()) || present(instance.getDeviceName()) || present(instance.getAttributeName());
-        if (!any || (present(instance.getDeviceKey()) && !present(instance.getGraphId()))) return;
+        boolean any = present(instance.getGraphId()) || present(instance.getDeviceName())
+                || present(instance.getAttributeName());
+        if (!any || (present(instance.getDeviceKey()) && !present(instance.getGraphId()))) return false;
         if (!hasBinding(instance)) throw new BusinessException("graphId, deviceName and attributeName must be provided together");
         if (!properties.isEnabled()) throw new BusinessException("enable timeseries.graph-api.enabled before binding a graph device");
         client.validateConfiguration();
@@ -71,7 +97,7 @@ public class DeviceGraphSyncService {
                     .orElse(null);
             if (device == null) {
                 instance.setGraphId(null);
-                return;
+                return false;
             }
             instance.setDeviceName(device.name());
         }
@@ -80,6 +106,29 @@ public class DeviceGraphSyncService {
                 || !Objects.equals(previous.getAttributeName(), instance.getAttributeName()))) {
             throw new BusinessException("graph binding cannot be changed in place; create a new sequence for another device attribute");
         }
+        // 更新已有绑定时保留已解析的图谱 ID，避免异步绑定完成前查询结果或采样链路短暂丢失 ID。
+        if (previous != null && hasBinding(previous)) {
+            if (!present(instance.getDeviceInstanceId())) {
+                instance.setDeviceInstanceId(previous.getDeviceInstanceId());
+            }
+            if (!present(instance.getTimeseriesNodeId())) {
+                instance.setTimeseriesNodeId(previous.getTimeseriesNodeId());
+            }
+        }
+        return true;
+    }
+
+    /** 主请求落库后调用：仅写本地 outbox，GraphAPI 写入交给后台调度重试。 */
+    public void enqueuePreparedBinding(TimeseriesInstanceConfig instance) {
+        if (bindingOutbox == null) {
+            LOG.warn("Graph binding outbox unavailable; skip async binding: project={} sequence={}",
+                    instance.getProjectId(), instance.getSequenceId());
+            return;
+        }
+        bindingOutbox.enqueue(instance);
+    }
+
+    private void bindPreparedInstance(TimeseriesInstanceConfig instance) {
         String name = nodeName(instance);
         synchronized (lock(instance.getGraphId(), instance.getDeviceName())) {
             GraphApiClient.Entity device = requireDevice(instance.getGraphId(), instance.getDeviceName());
@@ -108,6 +157,51 @@ public class DeviceGraphSyncService {
             instance.setTimeseriesNodeId(sequence.id());
             LOG.info("Graph instance binding success: project={} sequence={} graph={}",
                     instance.getProjectId(), instance.getSequenceId(), instance.getGraphId());
+        }
+    }
+
+    @Scheduled(fixedDelayString = "${timeseries.graph-api.binding-flush-millis:2000}",
+            initialDelayString = "${timeseries.graph-api.binding-flush-millis:2000}")
+    public void flushBindings() {
+        if (bindingOutbox == null || !properties.isEnabled()
+                || !cache.isLoaded(CachedTable.INSTANCE_CONFIG)) {
+            return;
+        }
+        for (GraphBindingOutbox.Job job : bindingOutbox.pending(properties.getBindingBatchSize())) {
+            try {
+                TimeseriesInstanceConfig probe = new TimeseriesInstanceConfig();
+                probe.setProjectId(job.getProjectId());
+                probe.setSequenceId(job.getSequenceId());
+                probe.setGraphId(job.getGraphId());
+                probe.setDeviceName(job.getDeviceName());
+                probe.setAttributeName(job.getAttributeName());
+                probe.setDataType(job.getDataType());
+                bindPreparedInstance(probe);
+                applyBindingResult(job, probe);
+                bindingOutbox.complete(job);
+                LOG.info("Graph instance binding completed asynchronously: project={} sequence={}",
+                        job.getProjectId(), job.getSequenceId());
+            } catch (RuntimeException e) {
+                LOG.warn("Graph instance binding pending retry: project={} sequence={} reason={}",
+                        job.getProjectId(), job.getSequenceId(), e.getMessage());
+            }
+        }
+    }
+
+    private void applyBindingResult(GraphBindingOutbox.Job job, TimeseriesInstanceConfig resolved) {
+        TimeseriesInstanceConfig updated = cache.computeInstanceConfig(job.getProjectId(), job.getSequenceId(), current -> {
+            if (current == null) return null;
+            if (!Objects.equals(current.getGraphId(), job.getGraphId())
+                    || !Objects.equals(current.getDeviceName(), job.getDeviceName())
+                    || !Objects.equals(current.getAttributeName(), job.getAttributeName())) {
+                return null;
+            }
+            current.setDeviceInstanceId(resolved.getDeviceInstanceId());
+            current.setTimeseriesNodeId(resolved.getTimeseriesNodeId());
+            return current;
+        });
+        if (updated != null && instanceConfigMapper != null) {
+            instanceConfigMapper.insert(updated);
         }
     }
 
