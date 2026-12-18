@@ -53,7 +53,7 @@ public class DeviceGraphSyncService {
             instance.setAttributeName(previous.getAttributeName());
         }
         boolean any = present(instance.getGraphId()) || present(instance.getDeviceName()) || present(instance.getAttributeName());
-        if (!any) return;
+        if (!any || (present(instance.getDeviceKey()) && !present(instance.getGraphId()))) return;
         if (!hasBinding(instance)) throw new BusinessException("graphId, deviceName and attributeName must be provided together");
         if (!properties.isEnabled()) throw new BusinessException("enable timeseries.graph-api.enabled before binding a graph device");
         client.validateConfiguration();
@@ -64,6 +64,16 @@ public class DeviceGraphSyncService {
                 || instance.getDeviceName().length() > 300 || instance.getAttributeName().length() > 150
                 || "__provenance".equals(instance.getAttributeName())) {
             throw new BusinessException("invalid graphId, deviceName or attributeName");
+        }
+        if (present(instance.getDeviceKey()) && (previous == null || !hasBinding(previous))) {
+            GraphApiClient.Entity device = client.findEntityByDeviceKey(instance.getGraphId(), instance.getDeviceKey())
+                    .or(() -> client.findEntity(instance.getGraphId(), instance.getDeviceName()))
+                    .orElse(null);
+            if (device == null) {
+                instance.setGraphId(null);
+                return;
+            }
+            instance.setDeviceName(device.name());
         }
         if (previous != null && hasBinding(previous) && (!Objects.equals(previous.getGraphId(), instance.getGraphId())
                 || !Objects.equals(previous.getDeviceName(), instance.getDeviceName())

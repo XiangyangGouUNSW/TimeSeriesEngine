@@ -56,26 +56,45 @@ public class GraphApiClient {
     }
 
     public Optional<Entity> findEntity(String graphId, String name) {
+        return findEntity(graphId, "FILTER(?name = " + literal(name) + ")\n", name, null);
+    }
+
+    public Optional<Entity> findEntityByDeviceKey(String graphId, String key) {
+        // Platform attributes are stored as a JSON object in properties_json.
+        String encodedKey = literal(key);
+        String pattern = "\"deviceKey\"\\s*:\\s*" + escapeRegex(encodedKey);
+        return findEntity(graphId, "FILTER(REGEX(STR(?properties), " + literal(pattern) + "))\n", null, key);
+    }
+
+    private static String escapeRegex(String value) {
+        StringBuilder escaped = new StringBuilder();
+        for (char c : value.toCharArray()) {
+            if ("\\.^$|?*+()[]{}".indexOf(c) >= 0) escaped.append('\\');
+            escaped.append(c);
+        }
+        return escaped.toString();
+    }
+
+    private Optional<Entity> findEntity(String graphId, String filter, String name, String deviceKey) {
         // Query by exact literal and graph namespace; never infer an entity ID from its name.
         // 图谱 queries/execute 只接受 SELECT 开头的只读查询，不能用 PREFIX，因此这里写全 IRI。
         String query = "SELECT ?entity ?name ?type ?description ?properties WHERE {\n"
                 + "?entity <" + NS + "has_name> ?name ; <" + NS + "has_type> ?type .\n"
-                + "FILTER(?name = " + literal(name) + ")\n"
                 + "FILTER(STRSTARTS(STR(?entity), " + literal(NS + "graph/" + graphId + "/entity/") + "))\n"
                 + "OPTIONAL { ?entity <" + NS + "has_description> ?description . }\n"
-                + "OPTIONAL { ?entity <" + NS + "properties_json> ?properties . }\n} LIMIT 2";
+                + "OPTIONAL { ?entity <" + NS + "properties_json> ?properties . }\n" + filter + "} LIMIT 2";
         JsonNode result = call("POST", graphId, "/queries/execute",
                 Map.of("language", "sparql", "query", query, "operator", "timeseries-service"));
         if (!result.path("rows").isArray() || result.path("truncated").asBoolean(false)) {
             throw new BusinessException("graph entity query returned incomplete rows");
         }
         if (result.path("rows").size() > 1) {
-            throw new BusinessException("graph entity name is ambiguous: " + name);
+            throw new BusinessException("graph device lookup is ambiguous");
         }
         if (result.path("rows").isEmpty()) return Optional.empty();
         JsonNode row = result.path("rows").get(0);
         String uri = cell(row, "entity");
-        if (!name.equals(cell(row, "name")) || !uri.startsWith(NS + "graph/" + graphId + "/entity/")
+        if ((name != null && !name.equals(cell(row, "name"))) || !uri.startsWith(NS + "graph/" + graphId + "/entity/")
                 || cell(row, "type").isBlank()) {
             throw new BusinessException("graph entity query returned a mismatching entity");
         }
@@ -86,7 +105,10 @@ public class GraphApiClient {
             catch (IOException e) { throw new BusinessException("graph entity properties_json is invalid"); }
         }
         String id = Base64.getUrlEncoder().withoutPadding().encodeToString(uri.getBytes(StandardCharsets.UTF_8));
-        return Optional.of(new Entity(id, name, cell(row, "type"), cell(row, "description"), attributes));
+        if (deviceKey != null && !deviceKey.equals(attributes.get("deviceKey"))) {
+            throw new BusinessException("graph device lookup returned a mismatching deviceKey");
+        }
+        return Optional.of(new Entity(id, cell(row, "name"), cell(row, "type"), cell(row, "description"), attributes));
     }
 
     public Entity createEntity(String graphId, String name, String type, Map<String, Object> attributes) {

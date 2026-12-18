@@ -60,12 +60,12 @@ public class TimeseriesInstanceServiceImpl implements TimeseriesInstanceService 
     }
 
     @Override
-    public String saveInstanceConfig(InstanceConfigSaveRequest request) {
+    public synchronized String saveInstanceConfig(InstanceConfigSaveRequest request) {
         requireExistingInstance(request);
         return doSaveInstanceConfig(request);
     }
 
-    public String createInstanceConfig(InstanceConfigSaveRequest request) {
+    public synchronized String createInstanceConfig(InstanceConfigSaveRequest request) {
         if (request == null) {
             throw new BusinessException("instance config request must not be null");
         }
@@ -192,7 +192,7 @@ public class TimeseriesInstanceServiceImpl implements TimeseriesInstanceService 
     }
 
     @Override
-    public List<InstanceConfigVO> queryInstanceConfigs(InstanceConfigQueryRequest request) {
+    public synchronized List<InstanceConfigVO> queryInstanceConfigs(InstanceConfigQueryRequest request) {
         cacheManager.ensureTableLoaded(CachedTable.INSTANCE_CONFIG);
         List<TimeseriesInstanceConfig> source = request != null && request.getProjectId() != null
                 && !request.getProjectId().isBlank()

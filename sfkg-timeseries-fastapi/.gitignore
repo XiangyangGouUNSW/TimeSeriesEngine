@@ -1,0 +1,5 @@
+__pycache__/
+.venv/
+kafka-task.local.json
+
+catalog.local.sqlite3*

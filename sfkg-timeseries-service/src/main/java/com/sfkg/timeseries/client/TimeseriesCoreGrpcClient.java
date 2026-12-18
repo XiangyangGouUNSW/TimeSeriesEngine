@@ -551,6 +551,10 @@ public class TimeseriesCoreGrpcClient {
     // ── timeseries data ingest ─────────────────────────────────────────
 
     public SyncResult ingestData(TimeseriesDataSaveRequest request) {
+        return ingestData(request, false);
+    }
+
+    public SyncResult ingestData(TimeseriesDataSaveRequest request, boolean waitForStorage) {
         if (request == null || request.getPoints() == null || request.getPoints().isEmpty()) {
             return SyncResult.fail("no points to ingest");
         }
@@ -587,7 +591,7 @@ public class TimeseriesCoreGrpcClient {
             reqBuilder.addPoints(pointBuilder.build());
         }
         LOG.info("[{}] -> ingestData points={} at {}", SERVICE_NAME, request.getPoints().size(), address);
-        return callCoreIngest(address, reqBuilder.build());
+        return callCoreIngest(address, reqBuilder.setWaitForStorage(waitForStorage).build());
     }
 
     private TimeseriesValue buildTimeseriesValue(TimeseriesDataSaveRequest.IngestPointDTO p) {
@@ -619,6 +623,14 @@ public class TimeseriesCoreGrpcClient {
             OperationResult op = resp.getOperation();
             boolean success = op.getCode() == OperationCode.OPERATION_CODE_OK
                     || op.getCode() == OperationCode.OPERATION_CODE_PARTIAL_SUCCESS;
+            if (req.getWaitForStorage()) {
+                success = op.getCode() == OperationCode.OPERATION_CODE_OK
+                        && !resp.getStorageQueued()
+                        && resp.hasStorageResult()
+                        && resp.getStorageResult().getCode() == OperationCode.OPERATION_CODE_OK
+                        && resp.getStorageResult().getFailedCount() == 0
+                        && resp.getStorageResult().getSuccessCount() == req.getPointsCount();
+            }
             LOG.info("[{}] <- ingestData code={} success={} failed={} msg={}",
                     SERVICE_NAME, op.getCode(), op.getSuccessCount(), op.getFailedCount(), op.getMessage());
             return SyncResult.of(success, op.getMessage());
@@ -692,6 +704,20 @@ public class TimeseriesCoreGrpcClient {
                 : null);
         if (p.hasValue()) {
             TimeseriesValue v = p.getValue();
+            dp.setValueType(switch (v.getKindCase()) {
+                case DOUBLE_VALUE -> "double";
+                case INT64_VALUE -> "int64";
+                case BOOL_VALUE -> "bool";
+                case STRING_VALUE -> "string";
+                default -> null;
+            });
+            dp.setRawValue(switch (v.getKindCase()) {
+                case DOUBLE_VALUE -> v.getDoubleValue();
+                case INT64_VALUE -> v.getInt64Value();
+                case BOOL_VALUE -> v.getBoolValue();
+                case STRING_VALUE -> v.getStringValue();
+                default -> null;
+            });
             switch (v.getKindCase()) {
                 case DOUBLE_VALUE -> dp.setValue(java.math.BigDecimal.valueOf(v.getDoubleValue()));
                 case INT64_VALUE -> dp.setValue(java.math.BigDecimal.valueOf(v.getInt64Value()));

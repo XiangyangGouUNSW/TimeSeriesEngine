@@ -14,6 +14,7 @@ import com.sfkg.timeseries.cache.CachedTable;
 import com.sfkg.timeseries.cache.TimeseriesCacheManager;
 import com.sfkg.timeseries.cache.TimeseriesMemoryCache;
 import com.sfkg.timeseries.common.BusinessException;
+import com.sfkg.timeseries.common.DownstreamUnavailableException;
 import com.sfkg.timeseries.common.IngestPointValueValidator;
 import com.sfkg.timeseries.common.ProjectIdValidator;
 import com.sfkg.timeseries.dto.HistoryDataQueryRequest;
@@ -55,6 +56,11 @@ public class TimeseriesDataServiceImpl implements TimeseriesDataService {
 
     @Override
     public String saveTimeseriesData(TimeseriesDataSaveRequest request) {
+        return saveTimeseriesData(request, false);
+    }
+
+    @Override
+    public String saveTimeseriesData(TimeseriesDataSaveRequest request, boolean waitForStorage) {
         if (request == null || request.getPoints() == null || request.getPoints().isEmpty()) {
             throw new BusinessException("ingest points are required");
         }
@@ -85,6 +91,17 @@ public class TimeseriesDataServiceImpl implements TimeseriesDataService {
                 point.setProjectId(projectId);
             }
             validatePointDataType(projectId, point, index);
+        }
+
+        if (waitForStorage) {
+            var result = coreGrpcClient.ingestData(request, true);
+            if (!result.isSuccess()) {
+                throw new DownstreamUnavailableException("Core did not confirm storage: " + result.getMessage(), null);
+            }
+            throughputMonitor.recordReceived(pointCount);
+            throughputMonitor.recordSent(pointCount);
+            if (graphSync != null) request.getPoints().forEach(graphSync::recordPoint);
+            return String.valueOf(pointCount);
         }
 
         // Route only fully validated points through the hash-partitioned buffer pool.

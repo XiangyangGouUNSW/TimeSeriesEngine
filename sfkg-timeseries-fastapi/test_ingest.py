@@ -1,0 +1,205 @@
+import json
+import os
+import unittest
+from contextlib import nullcontext
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from unittest.mock import Mock, patch
+
+import httpx
+from fastapi.testclient import TestClient
+
+from catalog import database, ingest_for_task, task_for
+from ingest import InvalidMessage, Service, ServiceError, Task, prepare
+from main import app
+from worker import consume, consumer_config
+
+
+class IngestTest(unittest.TestCase):
+    def setUp(self):
+        temporary = TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        env = patch.dict(os.environ, {"TIMESERIES_CATALOG_DB": str(Path(temporary.name) / "catalog.db")})
+        env.start()
+        self.addCleanup(env.stop)
+        folder = Path(__file__).resolve().parent
+        self.task = Task.model_validate_json((folder / "kafka-task.example.json").read_bytes())
+        self.message = {
+            "productKey": next(iter(self.task.products)),
+            "deviceKey": "charging-station-1",
+            "deviceName": "充电桩",
+            "properties": json.dumps([{
+                "device.prop.key": "volt",
+                "device.prop.ts": "2026-03-26 11:27:19.493",
+                "device.prop.value": "220",
+            }]),
+        }
+
+    def test_complete_sample_mapping(self):
+        values = {"double": "28.16", "int64": 1, "bool": False, "string": "V1.1"}
+        product = self.task.products[self.message["productKey"]]
+        properties = [{
+            "device.prop.key": key,
+            "device.prop.ts": "2026-03-26 11:27:19.493",
+            "device.prop.value": values[attribute.dataType],
+        } for key, attribute in product.attributes.items()]
+        configs, points = prepare(self.task, dict(self.message, properties=properties))
+        self.assertEqual(len(configs), 17)
+        self.assertEqual(len(points), 17)
+        self.assertEqual(len({item["deviceInstanceId"] for item in configs.values()}), 1)
+
+    def test_report_uses_property_time_and_stable_sequence(self):
+        self.message["dataTime"] = "2027-01-01 00:00:00"
+        config, points = prepare(self.task, self.message)
+        self.assertEqual(points[0]["time"], 1774495639493)
+        self.assertEqual(points[0]["doubleValue"], 220)
+        self.message["deviceName"] = "Renamed"
+        self.assertEqual(prepare(self.task, self.message)[1], points)
+        self.assertEqual(next(iter(config.values()))["deviceKey"], self.message["deviceKey"])
+
+    def test_unconfigured_or_bad_values_rejected(self):
+        message = dict(self.message, productKey="unknown")
+        with self.assertRaises(InvalidMessage):
+            prepare(self.task, message)
+        props = json.loads(self.message["properties"])
+        props[0]["device.prop.value"] = "NaN"
+        with self.assertRaises(InvalidMessage):
+            prepare(self.task, dict(self.message, properties=props))
+
+    def test_fastapi_routes_to_service_in_order(self):
+        paths = []
+
+        def respond(request):
+            paths.append(request.url.path)
+            data = [] if request.url.path.endswith("/query") else "1"
+            return httpx.Response(200, json={"success": True, "data": data})
+
+        with httpx.Client(transport=httpx.MockTransport(respond), base_url="http://service") as upstream:
+            with patch("main.load_task", return_value=self.task), patch(
+                "main.service_session", return_value=nullcontext(Service(upstream))
+            ), patch.dict(os.environ, {"TIMESERIES_FASTAPI_TOKEN": "test-token"}):
+                with TestClient(app) as client:
+                    route = "/api/timeseries/kafka/ingest"
+                    self.assertGreaterEqual(client.post(route, json=self.message).status_code, 400)
+                    response = client.post(route, json=self.message,
+                                           headers={"Authorization": "Bearer test-token"})
+        self.assertEqual(response.json(), {"success": True, "storedPoints": 1})
+        self.assertEqual(paths, ["/api/timeseries/instances/query", "/api/timeseries/instances",
+                                 "/api/timeseries/data/ingest/confirmed"])
+
+    def test_device_detail_and_manual_routes_are_project_scoped(self):
+        def respond(request):
+            body = json.loads(request.content)
+            self.assertEqual(body["projectId"], self.task.projectId)
+            expected = {
+                "/instances/query": [{"sequenceId": "s1", "deviceInstanceId": "d1"}],
+                "/forecast-tasks/query": [{"forecastObjects": ["s1"]}, {"forecastObjects": ["other"]}],
+                "/anomaly-tasks/query": [{"sequenceIds": ["s1"]}],
+                "/events/query": [{"eventId": "e1"}],
+                "/forecast-tasks/run": {"taskId": "f1", "status": "queued"},
+            }
+            suffix = request.url.path.removeprefix("/api/timeseries")
+            if suffix == "/events/query":
+                self.assertEqual(body["relatedSequences"], ["s1"])
+            return httpx.Response(200, json={"success": True, "data": expected[suffix]})
+
+        with httpx.Client(transport=httpx.MockTransport(respond), base_url="http://service") as upstream:
+            with patch("main.load_task", return_value=self.task), patch(
+                "main.service_session", side_effect=lambda: nullcontext(Service(upstream))
+            ), patch.dict(os.environ, {"TIMESERIES_FASTAPI_TOKEN": "test-token"}):
+                with TestClient(app, headers={"Authorization": "Bearer test-token"}) as client:
+                    detail = client.get("/api/timeseries/devices/d1").json()["data"]
+                    self.assertEqual(len(detail["forecastTasks"]), 1)
+                    self.assertEqual(detail["events"], [{"eventId": "e1"}])
+                    run = client.post("/api/timeseries/forecast-tasks/run",
+                                      json={"taskId": "f1", "projectId": "other"})
+                    self.assertEqual(run.json()["data"]["status"], "queued")
+
+    def test_kafka_connection_format(self):
+        config = self.task.model_dump(include={
+            "brokers", "topic", "groupId", "offset", "securityProtocol", "saslMechanism",
+        })
+        with patch.dict(os.environ, {"TIMESERIES_FASTAPI_TOKEN": "test-token"}):
+            with TestClient(app, headers={"Authorization": "Bearer test-token"}) as client:
+                route = "/api/timeseries/kafka/task/validate"
+                self.assertEqual(client.post(route, json=config).json(), {"valid": True})
+                config["brokers"] = ["localhost:99999"]
+                self.assertEqual(client.post(route, json=config).status_code, 422)
+
+    def test_managed_device_super_table_and_multiple_kafka_tasks(self):
+        product_key = self.message["productKey"]
+        product = self.task.products[product_key].model_dump()
+        config = self.task.model_dump(exclude={"projectId", "products"})
+        config["productKeys"] = [product_key]
+        table = f"/api/timeseries/super-tables/{product_key}"
+        api = "/api/timeseries"
+        with patch("main.load_task", return_value=self.task), patch(
+            "management.load_task", return_value=self.task
+        ), patch("catalog.load_task", return_value=self.task), patch(
+            "main.service_session", side_effect=lambda: nullcontext(Mock())
+        ), patch.dict(
+            os.environ, {"TIMESERIES_FASTAPI_TOKEN": "test-token"}
+        ):
+            with TestClient(app, headers={"Authorization": "Bearer test-token"}) as client:
+                ontology = {**product, "name": "已发布", "ontologyVersionId": "v1",
+                            "ontologyObjectId": "o1"}
+                publication = api + "/super-tables/ontology-product/from-ontology"
+                self.assertEqual(client.post(publication, json=ontology).status_code, 200)
+                self.assertEqual(client.post(publication, json=ontology).status_code, 200)
+                self.assertEqual(client.post(publication, json={**ontology, "name": "changed"}).status_code, 409)
+                self.assertEqual(client.post(table, json={**product, "name": "充电桩",
+                                        "tags": {"site": "string"}}).status_code, 201)
+                self.assertEqual(client.post(api + "/kafka/tasks/alpha", json=config).status_code, 201)
+                other = {**config, "groupId": "second-group", "dataSourceId": "second-source"}
+                self.assertEqual(client.post(api + "/kafka/tasks/beta", json=other).status_code, 201)
+                self.assertEqual(len(client.get(api + "/kafka/tasks").json()["data"]), 2)
+                self.assertEqual(client.delete(table).status_code, 409)
+                device = {"taskId": "alpha", "productKey": product_key, "deviceKey": "d1",
+                          "name": "桩一", "tags": {"site": "北京"}}
+                created = client.post(api + "/devices", json=device)
+                self.assertEqual(created.status_code, 201)
+                path = api + "/devices/" + created.json()["data"]["id"]
+                self.assertEqual(client.put(path, json={**device, "name": "新名字"}).status_code, 200)
+                self.assertEqual(client.delete(api + "/kafka/tasks/alpha").status_code, 409)
+                self.assertEqual(client.delete(api + "/kafka/tasks/beta").status_code, 200)
+                service = Mock()
+                service.post.return_value = "1"
+                resolved = task_for("alpha")
+                self.assertEqual(ingest_for_task(service, resolved, "alpha", self.message), 1)
+                with database(self.task.projectId) as store:
+                    self.assertEqual(len(store.list("device")), 2)
+                self.assertEqual(client.put(api + "/kafka/tasks/alpha",
+                                           json={**config, "enabled": False}).status_code, 200)
+                self.assertEqual(client.post(api + "/kafka/ingest?taskId=alpha",
+                                             json=self.message).status_code, 409)
+
+
+    def test_consumer_commits_only_after_full_confirmation(self):
+        for count in ("1", "0"):
+            with self.subTest(count=count):
+                consumer = Mock()
+                record = Mock()
+                record.error.return_value = None
+                record.value.return_value = json.dumps(self.message).encode()
+                consumer.commit.return_value = []
+                consumer.poll.side_effect = [record, KeyboardInterrupt()]
+                service = Mock()
+                service.post.return_value = count
+                with self.assertRaises(KeyboardInterrupt if count == "1" else ServiceError):
+                    consume(consumer, self.task, lambda: nullcontext(service))
+                if count == "1":
+                    consumer.commit.assert_called_once_with(message=record, asynchronous=False)
+                else:
+                    consumer.commit.assert_not_called()
+                consumer.close.assert_called_once()
+
+    def test_kafka_uses_explicit_secret_and_manual_commit(self):
+        with patch.dict(os.environ, {"TIMESERIES_KAFKA_SECRET_KEY": "test-secret"}):
+            config = consumer_config(self.task)
+        self.assertEqual(config["sasl.username"], self.task.groupId)
+        self.assertEqual(config["sasl.password"], "test-secret")
+        self.assertFalse(config["enable.auto.commit"])
+
+
+if __name__ == "__main__":
+    unittest.main()

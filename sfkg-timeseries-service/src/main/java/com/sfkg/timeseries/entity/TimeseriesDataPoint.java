@@ -11,4 +11,6 @@ public class TimeseriesDataPoint {
     private String sequenceId;
     private LocalDateTime timestamp;
     private BigDecimal value;
+    private String valueType;
+    private Object rawValue;
 }

@@ -12,6 +12,7 @@ public class InstanceConfigSaveRequest {
     private String categoryId;
     private String deviceInstanceId;
     private String deviceName;
+    private String deviceKey;
     private String attributeName;
     private String graphId;
     private String dataSourceId;

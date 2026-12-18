@@ -49,6 +49,11 @@ public class TimeseriesDataController {
         return returnSuccess("timeseries data ingest success");
     }
 
+    @PostMapping(value = "/ingest/confirmed", consumes = MediaType.APPLICATION_JSON_VALUE)
+    public ApiResult<String> ingestConfirmed(@RequestBody TimeseriesDataSaveRequest request) {
+        return returnSuccess("timeseries data stored", dataService.saveTimeseriesData(request, true));
+    }
+
     @PostMapping(
             value = "/history/query",
             consumes = MediaType.APPLICATION_JSON_VALUE,

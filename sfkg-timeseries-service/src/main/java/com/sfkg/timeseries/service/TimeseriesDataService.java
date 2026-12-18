@@ -10,6 +10,8 @@ public interface TimeseriesDataService {
 
     String saveTimeseriesData(TimeseriesDataSaveRequest request);
 
+    String saveTimeseriesData(TimeseriesDataSaveRequest request, boolean waitForStorage);
+
     HistoryDataVO queryHistoryData(HistoryDataQueryRequest request);
 
     Map<String, Object> queryHistoryOverview(HistoryDataQueryRequest request);

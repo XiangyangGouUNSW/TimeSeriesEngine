@@ -1,0 +1,140 @@
+{
+  "projectId": "project-charging",
+  "dataSourceId": "gewu",
+  "brokers": [
+    "dmp-kafka.cuiot.cn:9093",
+    "dmp-kafka.cuiot.cn:9193",
+    "dmp-kafka.cuiot.cn:9293"
+  ],
+  "topic": "replace-with-assigned-topic",
+  "groupId": "replace-with-assigned-group-id",
+  "securityProtocol": "SASL_SSL",
+  "saslMechanism": "SCRAM-SHA-256",
+  "offset": "earliest",
+  "sourceTimeZone": "Asia/Shanghai",
+  "products": {
+    "cu1h16rg4fn696pc": {
+      "attributes": {
+        "volt": {
+          "categoryId": "voltage",
+          "dataType": "double",
+          "seriesKind": "CONTINUOUS",
+          "unit": "V",
+          "samplingIntervalMs": 1000
+        },
+        "csq": {
+          "categoryId": "csq",
+          "dataType": "int64",
+          "seriesKind": "CONTINUOUS",
+          "unit": "",
+          "samplingIntervalMs": 1000
+        },
+        "nrg": {
+          "categoryId": "nrg",
+          "dataType": "double",
+          "seriesKind": "CONTINUOUS",
+          "unit": "",
+          "samplingIntervalMs": 1000
+        },
+        "orderNo": {
+          "categoryId": "orderNo",
+          "dataType": "string",
+          "seriesKind": "DISCRETE",
+          "unit": "",
+          "samplingIntervalMs": 1000
+        },
+        "hwVer": {
+          "categoryId": "hwVer",
+          "dataType": "string",
+          "seriesKind": "DISCRETE",
+          "unit": "",
+          "samplingIntervalMs": 1000
+        },
+        "chgSta": {
+          "categoryId": "chgSta",
+          "dataType": "int64",
+          "seriesKind": "DISCRETE",
+          "unit": "",
+          "samplingIntervalMs": 1000
+        },
+        "currentPow": {
+          "categoryId": "currentPow",
+          "dataType": "double",
+          "seriesKind": "CONTINUOUS",
+          "unit": "",
+          "samplingIntervalMs": 1000
+        },
+        "softVer": {
+          "categoryId": "softVer",
+          "dataType": "string",
+          "seriesKind": "DISCRETE",
+          "unit": "",
+          "samplingIntervalMs": 1000
+        },
+        "maxCur": {
+          "categoryId": "maxCur",
+          "dataType": "int64",
+          "seriesKind": "CONTINUOUS",
+          "unit": "A",
+          "samplingIntervalMs": 1000
+        },
+        "almSta": {
+          "categoryId": "almSta",
+          "dataType": "int64",
+          "seriesKind": "DISCRETE",
+          "unit": "",
+          "samplingIntervalMs": 1000
+        },
+        "chgMod": {
+          "categoryId": "chgMod",
+          "dataType": "int64",
+          "seriesKind": "DISCRETE",
+          "unit": "",
+          "samplingIntervalMs": 1000
+        },
+        "pow": {
+          "categoryId": "pow",
+          "dataType": "double",
+          "seriesKind": "CONTINUOUS",
+          "unit": "",
+          "samplingIntervalMs": 1000
+        },
+        "sysTime": {
+          "categoryId": "sysTime",
+          "dataType": "string",
+          "seriesKind": "DISCRETE",
+          "unit": "",
+          "samplingIntervalMs": 1000
+        },
+        "currentNum": {
+          "categoryId": "currentNum",
+          "dataType": "int64",
+          "seriesKind": "DISCRETE",
+          "unit": "",
+          "samplingIntervalMs": 1000
+        },
+        "chgTime": {
+          "categoryId": "chgTime",
+          "dataType": "int64",
+          "seriesKind": "CONTINUOUS",
+          "unit": "",
+          "samplingIntervalMs": 1000
+        },
+        "net": {
+          "categoryId": "net",
+          "dataType": "int64",
+          "seriesKind": "DISCRETE",
+          "unit": "",
+          "samplingIntervalMs": 1000
+        },
+        "otaSta": {
+          "categoryId": "otaSta",
+          "dataType": "int64",
+          "seriesKind": "DISCRETE",
+          "unit": "",
+          "samplingIntervalMs": 1000
+        }
+      }
+    }
+  }
+}
