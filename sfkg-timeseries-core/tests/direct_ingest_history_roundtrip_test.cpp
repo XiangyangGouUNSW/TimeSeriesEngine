@@ -1,6 +1,7 @@
 #include <cassert>
 #include <cstdlib>
 #include <iostream>
+#include <limits>
 #include <string>
 #include <unistd.h>
 
@@ -61,6 +62,19 @@ int main() {
     core::HistoryQueryService history(registry, taos);
 
     constexpr core::Timestamp base = 1'800'000'000'000;
+
+    // Storage rejects unusable values before opening a write statement. The
+    // failed call must not leave a row behind.
+    const core::TimeseriesBatch invalid_storage_batch{{
+        {base - 1, "invalid-storage-sequence",
+         std::numeric_limits<double>::infinity(), "default"}}, "default"};
+    assert(storage.writeRawData("default", invalid_storage_batch).code ==
+           core::OperationCode::InvalidArgument);
+    core::TimeseriesBatch invalid_storage_read;
+    assert(taos.queryRaw(
+               "default", {"invalid-storage-sequence"}, base - 1, base,
+               &invalid_storage_read).code == core::OperationCode::Ok);
+    assert(invalid_storage_read.points.empty());
 
     // TDengine child tables are database-global. Reusing the same sequence ID
     // in two projects must therefore produce two independent child tables.

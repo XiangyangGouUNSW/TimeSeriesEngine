@@ -1,5 +1,7 @@
 #include "sfkg/timeseries/core/internal/taos_client.hpp"
 
+#include "sfkg/timeseries/core/data_validation.hpp"
+
 #include <algorithm>
 #include <array>
 #include <chrono>
@@ -784,10 +786,6 @@ OperationResult TaosClient::insertRaw(
     if (batch.points.empty()) {
         return invalidArgument("raw batch must not be empty");
     }
-    const auto schema = ensureProjectSchema(project_id);
-    if (schema.code != OperationCode::Ok) {
-        return schema;
-    }
 #if !SFKG_WITH_TAOS
     return internalError("TDengine support was disabled at configure time");
 #else
@@ -813,20 +811,21 @@ OperationResult TaosClient::insertRawOnConnection(
     if (batch.points.empty()) {
         return invalidArgument("raw batch must not be empty");
     }
+    if (const auto* error = validation::validateBatchContext(
+            project_id, batch)) {
+        return invalidArgument(error);
+    }
     if (!impl_->config_error.empty()) {
         return invalidArgument(impl_->config_error);
-    }
-    const auto schema = ensureProjectSchema(project_id);
-    if (schema.code != OperationCode::Ok) {
-        return schema;
     }
 #if !SFKG_WITH_TAOS
     return internalError("TDengine support was disabled at configure time");
 #else
     std::unordered_map<SequenceId, Group> groups;
     for (const auto& point : batch.points) {
-        if (point.sequence_id.empty()) {
-            return invalidArgument("sequence_id must not be empty");
+        if (const auto* error = validation::validateRawPoint(
+                project_id, point)) {
+            return invalidArgument(error);
         }
         groups[point.sequence_id].sequence_id = point.sequence_id;
         groups[point.sequence_id].points.push_back(&point);
@@ -834,10 +833,6 @@ OperationResult TaosClient::insertRawOnConnection(
     for (const auto& [sequence_id, group] : groups) {
         if (group.points.empty()) {
             continue;
-        }
-        if (sequence_id.size() > 512) {
-            return invalidArgument(
-                "sequence_id exceeds NCHAR(128) UTF-8 capacity: " + sequence_id);
         }
         const auto type_index = group.points.front()->value.index();
         if (std::any_of(
@@ -849,14 +844,14 @@ OperationResult TaosClient::insertRawOnConnection(
                 "all values for one sequence_id must have the same type: " +
                 sequence_id);
         }
-        if (type_index == 3 && std::any_of(
-                group.points.begin(), group.points.end(), [](const auto* point) {
-                    return std::get<std::string>(point->value).size() > 1024;
-                })) {
-            return invalidArgument(
-                "string value exceeds NCHAR(256) UTF-8 capacity for sequence_id: " +
-                sequence_id);
-        }
+    }
+
+    // Validate and group the complete batch before any schema or connection
+    // side effect. Invalid input therefore cannot create a project stable or
+    // prepare a TDengine statement.
+    const auto schema = ensureProjectSchema(project_id);
+    if (schema.code != OperationCode::Ok) {
+        return schema;
     }
 
     // Build the bound buffers before taking the connection lock. This work is

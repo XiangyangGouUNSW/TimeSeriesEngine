@@ -1410,7 +1410,6 @@ IngestPipelineResult TimeseriesCoreGrpcService::processHotIngest(
                     invalid, response->mutable_derived_result());
                 return ::grpc::Status::OK;
             }
-            converted.project_id = project_id;
             input.push_back(std::move(converted));
         }
 
@@ -1527,25 +1526,28 @@ IngestPipelineResult TimeseriesCoreGrpcService::processHotIngest(
                         resolved->operation.failed_count,
                     submission.admission.message);
             } else {
-                const auto pipeline = submission.hot_completion.get();
-                storage_result = internal::ok(
-                    0,
-                    "cold storage queued for asynchronous TDengine persistence");
+                const bool wait_for_storage = request->wait_for_storage();
+                const auto pipeline = wait_for_storage
+                    ? submission.completion.get()
+                    : submission.hot_completion.get();
+                storage_result = wait_for_storage ? pipeline.storage_result
+                    : internal::ok(
+                        0, "cold storage queued for asynchronous TDengine persistence");
                 window_result = pipeline.window_result;
                 derived_result = pipeline.derived_result;
                 constraint_notification_result =
                     pipeline.constraint_notification_result;
-                response->set_storage_queued(true);
+                response->set_storage_queued(!wait_for_storage);
                 ingest_result = combineIngestResults(
                     resolved->operation,
                     storage_result,
                     window_result,
                     derived_result);
-                if (ingest_result.code == OperationCode::Ok) {
+                if (!wait_for_storage && ingest_result.code == OperationCode::Ok) {
                     ingest_result.message =
                         "ingest data accepted; cold storage queued, hot "
                         "window updated and derived windows refreshed";
-                } else if (!ingest_result.message.empty()) {
+                } else if (!wait_for_storage && !ingest_result.message.empty()) {
                     ingest_result.message +=
                         "; cold storage queued asynchronously";
                 }
@@ -1707,7 +1709,6 @@ IngestPipelineResult TimeseriesCoreGrpcService::processHotIngest(
                     response->mutable_operation());
                 return ::grpc::Status::OK;
             }
-            converted.project_id = project_id;
             input.push_back(std::move(converted));
         }
         const auto result = ingest_service_.ingestAndResolveData(

@@ -79,8 +79,25 @@ else()
 endif()
 
 if(SFKG_BUILD_GRPC)
-    find_package(Protobuf CONFIG REQUIRED)
-    find_package(gRPC CONFIG REQUIRED)
+    # Package managers differ here: some ship ProtobufConfig.cmake while
+    # Debian/Ubuntu expose Protobuf through CMake's FindProtobuf module.
+    # Both provide the imported protobuf:: targets used below.
+    find_package(Protobuf CONFIG QUIET)
+    if(NOT Protobuf_FOUND)
+        find_package(Protobuf REQUIRED)
+    endif()
+    find_package(gRPC CONFIG QUIET)
+    if(NOT gRPC_FOUND)
+        find_package(PkgConfig REQUIRED)
+        pkg_check_modules(GRPCPP REQUIRED IMPORTED_TARGET grpc++)
+        find_program(GRPC_CPP_PLUGIN_EXECUTABLE
+            NAMES grpc_cpp_plugin
+            REQUIRED)
+        add_library(gRPC::grpc++ ALIAS PkgConfig::GRPCPP)
+        add_executable(gRPC::grpc_cpp_plugin IMPORTED)
+        set_target_properties(gRPC::grpc_cpp_plugin PROPERTIES
+            IMPORTED_LOCATION "${GRPC_CPP_PLUGIN_EXECUTABLE}")
+    endif()
 
     set(SFKG_PROTO_FILE
         ${CMAKE_CURRENT_SOURCE_DIR}/proto/timeseries_core.proto)
@@ -129,18 +146,18 @@ if(SFKG_BUILD_GRPC)
     target_link_libraries(sfkg-timeseries-core-server
         PRIVATE sfkg_timeseries_grpc)
 
-    if(SFKG_WITH_TAOS)
+    if(SFKG_BUILD_DEMOS AND SFKG_WITH_TAOS)
         add_executable(etth1-temp-core-server
             tools/etth1_temp_server.cpp)
         target_link_libraries(etth1-temp-core-server
             PRIVATE sfkg_timeseries_grpc)
     endif()
 
-    add_executable(sfkg-timeseries-core-smoke tests/smoke_client.cpp)
-    target_link_libraries(sfkg-timeseries-core-smoke
-        PRIVATE sfkg_timeseries_proto)
-
     if(SFKG_BUILD_TESTS)
+        add_executable(sfkg-timeseries-core-smoke tests/smoke_client.cpp)
+        target_link_libraries(sfkg-timeseries-core-smoke
+            PRIVATE sfkg_timeseries_proto)
+
         add_executable(continuous_constraint_state_test
             tests/continuous_constraint_state_test.cpp)
         target_link_libraries(continuous_constraint_state_test
@@ -156,10 +173,12 @@ if(SFKG_BUILD_GRPC)
             COMMAND check_constraints_scope_test)
     endif()
 
-    add_executable(etth1-grpc-history-demo
-        tools/etth1_grpc_history_demo.cpp)
-    target_link_libraries(etth1-grpc-history-demo
-        PRIVATE sfkg_timeseries_proto)
+    if(SFKG_BUILD_DEMOS)
+        add_executable(etth1-grpc-history-demo
+            tools/etth1_grpc_history_demo.cpp)
+        target_link_libraries(etth1-grpc-history-demo
+            PRIVATE sfkg_timeseries_proto)
+    endif()
 
     if(SFKG_BUILD_BENCHMARKS)
         add_executable(grpc_ingest_benchmark
@@ -330,7 +349,7 @@ if(SFKG_BUILD_DEMOS AND SFKG_WITH_TAOS)
         PRIVATE sfkg_timeseries_domain)
 endif()
 
-if(SFKG_BUILD_GRPC AND SFKG_WITH_TAOS)
+if(SFKG_BUILD_BENCHMARKS AND SFKG_BUILD_GRPC AND SFKG_WITH_TAOS)
     add_executable(local-ingest-parallel-benchmark
         tools/local_ingest_parallel_benchmark.cpp)
     target_link_libraries(local-ingest-parallel-benchmark
