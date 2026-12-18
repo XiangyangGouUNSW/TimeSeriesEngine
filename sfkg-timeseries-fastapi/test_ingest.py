@@ -131,6 +131,66 @@ class IngestTest(unittest.TestCase):
                                       json={"taskId": "f1", "projectId": "other"})
                     self.assertEqual(run.json()["data"]["status"], "queued")
 
+    def test_separate_device_queries(self):
+        service = Mock()
+        path = "/api/timeseries/devices/d1"
+        with patch("main.load_task", return_value=self.task), patch(
+            "main.service_session", side_effect=lambda: nullcontext(service)
+        ), patch.dict(os.environ, {"TIMESERIES_FASTAPI_TOKEN": "test-token"}), TestClient(app) as client:
+            self.assertIn(client.get(path + "/tasks").status_code, (401, 403))
+            client.headers["Authorization"] = "Bearer test-token"
+            sequences = [{"sequenceId": "s1"}]
+            service.post.side_effect = [
+                sequences, [{"taskId": "f1", "featureSequenceIds": ["s1"]}, {"taskId": "other"}],
+                [{"taskId": "a1", "sequenceIds": ["s1"]}], sequences, [{"eventId": "e1"}],
+            ]
+            tasks = client.get(path + "/tasks").json()["data"]
+            self.assertEqual(tasks["deviceInstanceId"], "d1")
+            self.assertEqual([t["taskId"] for t in tasks["forecastTasks"]], ["f1"])
+            self.assertEqual([t["taskId"] for t in tasks["anomalyTasks"]], ["a1"])
+            self.assertNotIn("events", tasks)
+            self.assertEqual(client.get(path + "/events").json()["data"],
+                             {"deviceInstanceId": "d1", "events": [{"eventId": "e1"}]})
+            self.assertEqual([c.args[0] for c in service.post.call_args_list], [
+                "/api/timeseries/" + name + "/query" for name in
+                ("instances", "forecast-tasks", "anomaly-tasks", "instances", "events")])
+            for call in service.post.call_args_list:
+                self.assertEqual(call.args[1]["projectId"], self.task.projectId)
+            self.assertEqual(service.post.call_args.args[1]["relatedSequences"], ["s1"])
+            service.post.side_effect = None
+            service.post.return_value = []
+            self.assertEqual(client.get(path + "/events").status_code, 404)
+            with patch("main.managed_devices", return_value=[{"id": "d1"}]):
+                self.assertEqual(client.get(path + "/events").json()["data"]["events"], [])
+                self.assertEqual(client.get(path + "/tasks").json()["data"]["forecastTasks"], [])
+            self.assertEqual(service.post.call_count, 8)
+
+    def test_preconfigured_products_route_identical_device_keys(self):
+        product = self.task.products[self.message["productKey"]]
+        config = self.task.model_dump(exclude={"projectId", "products"})
+        config["productKeys"] = ["p1", "p2"]
+        service = Mock()
+        service.post.return_value = "1"
+        with patch("main.load_task", return_value=self.task), patch(
+            "management.load_task", return_value=self.task
+        ), patch("catalog.load_task", return_value=self.task), patch.dict(
+            os.environ, {"TIMESERIES_FASTAPI_TOKEN": "test-token"}
+        ), TestClient(app, headers={"Authorization": "Bearer test-token"}) as client:
+            for key in config["productKeys"]:
+                body = dict(product.model_dump(), name=key, graphId="graph-" + key,
+                            ontologyObjectId="object-" + key, ontologyVersionId="v1")
+                self.assertEqual(client.post("/api/timeseries/super-tables/" + key, json=body).status_code, 201)
+            self.assertEqual(client.post("/api/timeseries/kafka/tasks/multi", json=config).status_code, 201)
+            task = task_for("multi")
+            for key in ("p1", "p2", "p1"):
+                ingest_for_task(service, task, "multi", dict(self.message, productKey=key))
+            configs = [call.args[0] for call in service.ensure_sequence.call_args_list]
+            self.assertEqual([row["graphId"] for row in configs], ["graph-p1", "graph-p2", "graph-p1"])
+            self.assertEqual(configs[0]["deviceInstanceId"], configs[2]["deviceInstanceId"])
+            self.assertNotEqual(configs[0]["deviceInstanceId"], configs[1]["deviceInstanceId"])
+            with database(task.projectId) as store:
+                self.assertCountEqual([d["productKey"] for d in store.list("device")], ["p1", "p2"])
+
     def test_kafka_connection_format(self):
         config = self.task.model_dump(include={
             "brokers", "topic", "groupId", "offset", "securityProtocol", "saslMechanism",

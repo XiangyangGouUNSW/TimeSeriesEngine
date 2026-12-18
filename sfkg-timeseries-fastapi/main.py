@@ -192,30 +192,50 @@ def table_tree(keyword: str = "", unboundTables: bool = False, unboundDevices: b
     return {"success": True, "data": nodes}
 
 
-@app.get("/api/timeseries/devices/{device_id}", dependencies=[Depends(authorize)])
-def device_detail(device_id: str):
+def device_data(device_id: str, section: Literal["detail", "tasks", "events"]):
     try:
         with service_session() as service:
             sequences = read_service(service, "/instances/query", deviceInstanceId=device_id)
-            metadata = next((row for row in managed_devices() if row["id"] == device_id), {})
+            metadata = {}
+            if not sequences or section == "detail":
+                metadata = next((row for row in managed_devices() if row["id"] == device_id), {})
             if not sequences and not metadata:
                 raise HTTPException(404, "Device not found")
             ids = {row["sequenceId"] for row in sequences}
-            forecasts = read_service(service, "/forecast-tasks/query")
-            anomalies = read_service(service, "/anomaly-tasks/query")
-            events = read_service(service, "/events/query", relatedSequences=sorted(ids)) if ids else []
+            data = {"deviceInstanceId": device_id}
+            if section == "detail":
+                data.update(metadata, sequences=sequences)
+            if section in ("detail", "tasks"):
+                forecasts = read_service(service, "/forecast-tasks/query") if ids else []
+                anomalies = read_service(service, "/anomaly-tasks/query") if ids else []
+                data["forecastTasks"] = [
+                    task for task in forecasts
+                    if ids.intersection(task.get("forecastObjects") or [])
+                    or ids.intersection(task.get("featureSequenceIds") or [])
+                ]
+                data["anomalyTasks"] = [
+                    task for task in anomalies if ids.intersection(task.get("sequenceIds") or [])
+                ]
+            if section in ("detail", "events"):
+                data["events"] = read_service(service, "/events/query", relatedSequences=sorted(ids)) if ids else []
     except ServiceError as error:
         raise HTTPException(502, str(error)) from error
-    return {"success": True, "data": {
-        **metadata,
-        "deviceInstanceId": device_id,
-        "sequences": sequences,
-        "forecastTasks": [task for task in forecasts
-                          if ids.intersection((task.get("forecastObjects") or []) +
-                                              (task.get("featureSequenceIds") or []))],
-        "anomalyTasks": [task for task in anomalies if ids.intersection(task.get("sequenceIds") or [])],
-        "events": events,
-    }}
+    return {"success": True, "data": data}
+
+
+@app.get("/api/timeseries/devices/{device_id}", dependencies=[Depends(authorize)])
+def device_detail(device_id: str):
+    return device_data(device_id, "detail")
+
+
+@app.get("/api/timeseries/devices/{device_id}/tasks", dependencies=[Depends(authorize)])
+def device_tasks(device_id: str):
+    return device_data(device_id, "tasks")
+
+
+@app.get("/api/timeseries/devices/{device_id}/events", dependencies=[Depends(authorize)])
+def device_events(device_id: str):
+    return device_data(device_id, "events")
 
 
 @app.post("/api/timeseries/events/query", dependencies=[Depends(authorize)])
