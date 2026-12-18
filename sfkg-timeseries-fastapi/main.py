@@ -134,6 +134,10 @@ def read_service(service, suffix, **query):
 @app.get("/api/timeseries/devices", dependencies=[Depends(authorize)])
 def devices(keyword: str = "", unbound: bool = False):
     rows = project_request("POST", SERVICE_PREFIX + "/instances/query", {})
+    return {"success": True, "data": device_cards(rows, keyword, unbound)}
+
+
+def device_cards(rows, keyword="", unbound=False):
     grouped = {row["id"]: {**row, "deviceInstanceId": row["id"],
                             "deviceKeys": [row["deviceKey"]], "deviceNames": [row["name"]],
                             "sequences": []} for row in managed_devices()}
@@ -149,13 +153,43 @@ def devices(keyword: str = "", unbound: bool = False):
             if value and value not in device[field]:
                 device[field].append(value)
     search = keyword.casefold()
-    return {"success": True, "data": [
-        device for device in grouped.values()
-        if (not unbound or (not device.get("ontologyInstanceId") and not any(row.get("graphId") for row in device["sequences"])))
-        and any(search in value.casefold() for value in (
-            device["deviceInstanceId"], *device["deviceKeys"], *device["deviceNames"]
-        ))
-    ]}
+    cards = []
+    for device in grouped.values():
+        if unbound and (device.get("ontologyInstanceId") or any(
+                row.get("graphDeviceId") or row.get("timeseriesNodeId") for row in device["sequences"])):
+            continue
+        names = device["deviceNames"]
+        device["displayName"] = next(
+            (row["graphDeviceName"] for row in device["sequences"] if row.get("graphDeviceName")),
+            names[0] if names else device["deviceInstanceId"])
+        if any(search in value.casefold() for value in (
+                device["deviceInstanceId"], device["displayName"], *device["deviceKeys"], *names)):
+            cards.append(device)
+    return cards
+
+
+@app.get("/api/timeseries/table-tree", dependencies=[Depends(authorize)])
+def table_tree(keyword: str = "", unboundTables: bool = False, unboundDevices: bool = False):
+    with database(load_task().projectId) as catalog:
+        tables = catalog.list("super table")
+    rows = project_request("POST", SERVICE_PREFIX + "/instances/query", {})
+    children = {}
+    for card in device_cards(rows, unbound=unboundDevices):
+        children.setdefault(card.get("productKey"), []).append(card)
+    nodes = []
+    search = keyword.casefold()
+    for table in tables:
+        if unboundTables and table.get("ontologyObjectId"):
+            continue
+        devices = children.get(table["id"], [])
+        if search not in table["name"].casefold() and search not in table["id"].casefold():
+            devices = [d for d in devices if any(search in v.casefold() for v in (
+                d["deviceInstanceId"], d["displayName"], *d["deviceKeys"], *d["deviceNames"]))]
+            if not devices:
+                continue
+        if devices or not unboundDevices:
+            nodes.append({**table, "children": devices})
+    return {"success": True, "data": nodes}
 
 
 @app.get("/api/timeseries/devices/{device_id}", dependencies=[Depends(authorize)])
@@ -276,6 +310,7 @@ def overview():
     device_ids = {row["deviceInstanceId"] for row in sequences
                   if row.get("deviceInstanceId") and row.get("sequenceId") in sequence_ids}
     return {"success": True, "data": {
+        "devices": [card for card in device_cards(sequences) if card["deviceInstanceId"] in device_ids],
         "deviceCount": len(device_ids),
         "deviceIds": sorted(device_ids),
         "categories": categories,

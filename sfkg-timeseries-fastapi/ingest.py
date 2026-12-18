@@ -194,6 +194,21 @@ class Service:
             except ServiceError:
                 # A parallel consumer may have registered the same sequence.
                 rows = self.post(path + "/query", query)
+        # Older Java versions replaced the local ID when binding a graph device.
+        # Repair only deterministic Kafka sequences with matching source and graph metadata.
+        if len(rows) == 1:
+            row = rows[0]
+            old_id = row.get("deviceInstanceId")
+            identity = ("projectId", "sequenceId", "externalSequenceId", "deviceKey", "dataSourceId",
+                        "graphId", "attributeName", "categoryId", "dataType", "seriesKind")
+            if (old_id and not old_id.startswith("kafka-device-") and not row.get("graphDeviceId")
+                    and row.get("timeseriesNodeId") and config.get("graphId")
+                    and config["deviceInstanceId"].startswith("kafka-device-")
+                    and all(row.get(field) == config[field] for field in identity)):
+                repaired = {key: row.get(key) for key in config}
+                repaired["deviceInstanceId"] = config["deviceInstanceId"]
+                self.request("PUT", path, repaired)
+                rows = self.post(path + "/query", query)
         fields = ("sequenceId", "deviceKey", "deviceInstanceId", "categoryId", "dataType", "seriesKind")
         if len(rows) != 1 or any(rows[0].get(key) != config[key] for key in fields):
             raise ServiceError("Registered sequence does not match the device mapping")

@@ -295,6 +295,7 @@ function buildPayload(fields, src) {
           }
           if (t.aggregation && t.aggregation !== 'SAMPLE') {
             item.aggregation = t.aggregation
+            if (t.windowMs != null) item.windowMs = Number(t.windowMs)
           }
           return item
         })

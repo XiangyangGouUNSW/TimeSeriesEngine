@@ -62,6 +62,10 @@ class DeviceGraphSyncServiceTests {
     void queuesBindingAndPersistsResolvedIdsAfterAsyncFlush() {
         TimeseriesInstanceConfig current = instance("p1", "s1", "temperature");
         current.setTimeseriesNodeId(null);
+        current.setDeviceInstanceId("kafka-device-local");
+        current.setDeviceKey("key1");
+        current.setDeviceName("local-name");
+        when(client.findEntityByDeviceKey("g1", "key1")).thenReturn(Optional.of(device));
         cache.putInstanceConfig(current);
         GraphBindingOutbox bindingOutbox = new GraphBindingOutbox(directory.toString());
         TimeseriesInstanceConfigMapper mapper = mock(TimeseriesInstanceConfigMapper.class);
@@ -74,6 +78,10 @@ class DeviceGraphSyncServiceTests {
 
         TimeseriesInstanceConfig queued = instance("p1", "s1", "temperature");
         queued.setTimeseriesNodeId(null);
+        queued.setDeviceKey("key1");
+        queued.setDeviceName("local-name");
+        assertTrue(service.prepareInstanceBinding(queued, null));
+        verify(client, never()).findEntityByDeviceKey(anyString(), anyString());
         service.enqueuePreparedBinding(queued);
         assertEquals(1, bindingOutbox.pending(10).size());
 
@@ -81,7 +89,10 @@ class DeviceGraphSyncServiceTests {
 
         assertTrue(bindingOutbox.pending(10).isEmpty());
         TimeseriesInstanceConfig updated = cache.getInstanceBySequenceId("p1", "s1");
-        assertEquals("device-id", updated.getDeviceInstanceId());
+        assertEquals("kafka-device-local", updated.getDeviceInstanceId());
+        assertEquals("device-id", updated.getGraphDeviceId());
+        assertEquals("pump", updated.getGraphDeviceName());
+        assertEquals("local-name", updated.getDeviceName());
         assertEquals("ts-id", updated.getTimeseriesNodeId());
         verify(mapper).insert(updated);
     }

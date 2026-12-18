@@ -248,6 +248,11 @@ class ConstraintOrGroupLargeScaleTests {
         members.add(memberRequest("agg-avg", "x < 6", null, 6.0, "AVERAGE"));
         members.add(memberRequest("agg-max", "x < 7", null, 7.0, "MAXIMUM"));
         members.add(memberRequest("agg-min", "x < 8", null, 8.0, "MINIMUM"));
+        for (String kind : List.of("COUNT", "RATE", "LATEST")) {
+            var member = memberRequest("agg-" + kind, "x < 9", null, 9.0, kind);
+            member.getTerms().get(0).setWindowMs(2500L);
+            members.add(member);
+        }
         members.add(memberRequest("agg-blank", "x < 9", null, 9.0, null));
         batch.setConstraints(members);
         service.createConstraintBatch(batch);
@@ -255,6 +260,8 @@ class ConstraintOrGroupLargeScaleTests {
         assertEquals(1, coreFake.constraintRequests.size());
         Map<String, ConstraintAggregation> byId = new HashMap<>();
         for (RuntimeConstraintConfig item : coreFake.constraintRequests.get(0).getItemsList()) {
+            var term = item.getRule().getTerms(0);
+            if (term.getAggregationValue() >= 4) assertEquals(2500L, term.getWindowMs());
             byId.put(item.getRule().getConstraintId(),
                     item.getRule().getTerms(0).getAggregation());
         }
@@ -262,6 +269,9 @@ class ConstraintOrGroupLargeScaleTests {
         assertAggregation(byId, "agg-avg_", ConstraintAggregation.CONSTRAINT_AGGREGATION_AVERAGE);
         assertAggregation(byId, "agg-max_", ConstraintAggregation.CONSTRAINT_AGGREGATION_MAXIMUM);
         assertAggregation(byId, "agg-min_", ConstraintAggregation.CONSTRAINT_AGGREGATION_MINIMUM);
+        assertAggregation(byId, "agg-COUNT_", ConstraintAggregation.CONSTRAINT_AGGREGATION_COUNT);
+        assertAggregation(byId, "agg-RATE_", ConstraintAggregation.CONSTRAINT_AGGREGATION_RATE);
+        assertAggregation(byId, "agg-LATEST_", ConstraintAggregation.CONSTRAINT_AGGREGATION_LATEST);
         // 空聚合回退 SAMPLE
         assertAggregation(byId, "agg-blank_", ConstraintAggregation.CONSTRAINT_AGGREGATION_SAMPLE);
     }

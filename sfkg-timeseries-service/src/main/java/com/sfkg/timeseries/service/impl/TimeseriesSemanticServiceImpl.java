@@ -368,6 +368,7 @@ public class TimeseriesSemanticServiceImpl implements TimeseriesSemanticService 
                     item.setCoefficient(dto.getCoefficient());
                     item.setSampleOffset(dto.getSampleOffset());
                     item.setAggregation(dto.getAggregation());
+                    item.setWindowMs(dto.getWindowMs());
                     return item;
                 })
                 .collect(Collectors.toList()));
@@ -465,6 +466,7 @@ public class TimeseriesSemanticServiceImpl implements TimeseriesSemanticService 
                                 item.setCoefficient(dto.getCoefficient());
                                 item.setSampleOffset(dto.getSampleOffset());
                                 item.setAggregation(dto.getAggregation());
+                                item.setWindowMs(dto.getWindowMs());
                                 return item;
                             })
                             .collect(Collectors.toList()));
@@ -721,13 +723,21 @@ public class TimeseriesSemanticServiceImpl implements TimeseriesSemanticService 
     private static final Set<String> VALID_DATA_TYPES = Set.of("double", "int64", "bool", "string");
 
     private static final Set<String> VALID_CONSTRAINT_AGGREGATIONS = Set.of(
-            "SAMPLE", "AVERAGE", "MAXIMUM", "MINIMUM");
+            "SAMPLE", "AVERAGE", "MAXIMUM", "MINIMUM", "RATE", "COUNT", "LATEST");
 
     /** 校验每个 term 的聚合方式；空值允许（同步时回退到 SAMPLE）。 */
     private void validateConstraintTerms(List<ConstraintSaveRequest.ConstraintTermDTO> terms) {
         for (ConstraintSaveRequest.ConstraintTermDTO term : terms) {
             if (term.getVariable() == null || term.getVariable().isBlank()) {
                 throw new BusinessException("constraint term variable must not be empty");
+            }
+            boolean sample = term.getAggregation() == null || term.getAggregation().isBlank()
+                    || "SAMPLE".equalsIgnoreCase(term.getAggregation().trim());
+            if (term.getWindowMs() != null && (term.getWindowMs() < 0 || (sample && term.getWindowMs() != 0))) {
+                throw new BusinessException("windowMs requires a window aggregation and cannot be negative");
+            }
+            if (term.getSampleOffset() != null && (term.getSampleOffset() < 0 || (!sample && term.getSampleOffset() != 0))) {
+                throw new BusinessException("sampleOffset must be nonnegative and zero for aggregates");
             }
             if (term.getAggregation() != null && !term.getAggregation().isBlank()
                     && !VALID_CONSTRAINT_AGGREGATIONS.contains(term.getAggregation().trim().toUpperCase())) {

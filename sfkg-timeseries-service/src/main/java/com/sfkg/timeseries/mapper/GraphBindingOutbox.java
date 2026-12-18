@@ -31,6 +31,7 @@ public class GraphBindingOutbox {
         private String sequenceId;
         private String graphId;
         private String deviceName;
+        private String deviceKey;
         private String attributeName;
         private String dataType;
     }
@@ -46,6 +47,7 @@ public class GraphBindingOutbox {
         job.setSequenceId(instance.getSequenceId());
         job.setGraphId(instance.getGraphId());
         job.setDeviceName(instance.getDeviceName());
+        job.setDeviceKey(instance.getDeviceKey());
         job.setAttributeName(instance.getAttributeName());
         job.setDataType(instance.getDataType());
         store.upsert(old -> Objects.equals(old.getProjectId(), job.getProjectId())

@@ -27,6 +27,7 @@ function remove(i) {
 function setField(i, key, value) {
   const next = (props.modelValue || []).map((t) => ({ ...t }))
   next[i] = { ...next[i], [key]: value }
+  if (key === 'aggregation' && value !== 'SAMPLE') next[i].sampleOffset = 0
   emit('update:modelValue', next)
 }
 </script>
@@ -37,7 +38,7 @@ function setField(i, key, value) {
       <span class="t-var">变量名</span>
       <span class="t-seq">映射ID（{{ level === 'category' ? '类别' : '实例' }}）</span>
       <span class="t-coef">系数</span>
-      <span class="t-offset">采样偏移</span>
+      <span class="t-offset">偏移 / 窗口(ms)</span>
       <span class="t-agg">聚合方式</span>
       <span class="t-del-slot"></span>
     </div>
@@ -70,9 +71,17 @@ function setField(i, key, value) {
         @input="setField(i, 'coefficient', $event.target.value === '' ? undefined : Number($event.target.value))"
       />
       <input
+        v-if="t.aggregation && t.aggregation !== 'SAMPLE'"
+        class="t-offset" type="number" min="0" step="1" placeholder="整个窗口"
+        title="窗口毫秒数，空或 0 使用整个热窗口"
+        :value="t.windowMs"
+        @input="setField(i, 'windowMs', $event.target.value === '' ? undefined : Number($event.target.value))"
+      />
+      <input
+        v-else
         class="t-offset"
         type="number"
-        step="any"
+        min="0" step="1"
         :value="t.sampleOffset"
         placeholder="可选"
         @input="setField(i, 'sampleOffset', $event.target.value === '' ? undefined : Number($event.target.value))"
@@ -84,6 +93,9 @@ function setField(i, key, value) {
         @change="setField(i, 'aggregation', $event.target.value)"
       >
         <option value="SAMPLE">SAMPLE（逐点）</option>
+        <option value="LATEST">最新值</option>
+        <option value="COUNT">样本数</option>
+        <option value="RATE">变化率（每秒）</option>
         <option value="AVERAGE">AVERAGE（均值）</option>
         <option value="MAXIMUM">MAXIMUM（最大）</option>
         <option value="MINIMUM">MINIMUM（最小）</option>

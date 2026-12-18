@@ -90,6 +90,9 @@ enum ConstraintAggregation {
   CONSTRAINT_AGGREGATION_AVERAGE = 1;
   CONSTRAINT_AGGREGATION_MAXIMUM = 2;
   CONSTRAINT_AGGREGATION_MINIMUM = 3;
+  CONSTRAINT_AGGREGATION_COUNT = 4;
+  CONSTRAINT_AGGREGATION_RATE = 5; // (last - first) / elapsed seconds
+  CONSTRAINT_AGGREGATION_LATEST = 6;
 }
 
 message ConstraintTerm {
@@ -97,6 +100,7 @@ message ConstraintTerm {
   double coefficient = 2;
   uint64 sample_offset = 3;
   ConstraintAggregation aggregation = 4;
+  int64 window_ms = 5; // 0 uses the entire available window
 }
 
 message ConstraintRule {
@@ -483,6 +487,7 @@ message ConstraintTermValue {
   int64 sample_time = 5;
   double value = 6;
   ConstraintAggregation aggregation = 7;
+  int64 window_ms = 8;
 }
 
 message ConstraintViolation {

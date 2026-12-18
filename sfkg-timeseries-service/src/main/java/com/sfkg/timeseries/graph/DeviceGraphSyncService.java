@@ -91,16 +91,6 @@ public class DeviceGraphSyncService {
                 || "__provenance".equals(instance.getAttributeName())) {
             throw new BusinessException("invalid graphId, deviceName or attributeName");
         }
-        if (present(instance.getDeviceKey()) && (previous == null || !hasBinding(previous))) {
-            GraphApiClient.Entity device = client.findEntityByDeviceKey(instance.getGraphId(), instance.getDeviceKey())
-                    .or(() -> client.findEntity(instance.getGraphId(), instance.getDeviceName()))
-                    .orElse(null);
-            if (device == null) {
-                instance.setGraphId(null);
-                return false;
-            }
-            instance.setDeviceName(device.name());
-        }
         if (previous != null && hasBinding(previous) && (!Objects.equals(previous.getGraphId(), instance.getGraphId())
                 || !Objects.equals(previous.getDeviceName(), instance.getDeviceName())
                 || !Objects.equals(previous.getAttributeName(), instance.getAttributeName()))) {
@@ -108,8 +98,15 @@ public class DeviceGraphSyncService {
         }
         // 更新已有绑定时保留已解析的图谱 ID，避免异步绑定完成前查询结果或采样链路短暂丢失 ID。
         if (previous != null && hasBinding(previous)) {
+            if (!present(instance.getDeviceKey())) instance.setDeviceKey(previous.getDeviceKey());
             if (!present(instance.getDeviceInstanceId())) {
                 instance.setDeviceInstanceId(previous.getDeviceInstanceId());
+            }
+            if (!present(previous.getGraphDeviceId()) && present(previous.getTimeseriesNodeId())
+                    && present(previous.getDeviceInstanceId()) && !previous.getDeviceInstanceId().startsWith("kafka-device-")
+                    && !Objects.equals(instance.getDeviceInstanceId(), previous.getDeviceInstanceId())) {
+                instance.setGraphDeviceId(previous.getDeviceInstanceId());
+                instance.setGraphDeviceName(previous.getDeviceName());
             }
             if (!present(instance.getTimeseriesNodeId())) {
                 instance.setTimeseriesNodeId(previous.getTimeseriesNodeId());
@@ -129,13 +126,16 @@ public class DeviceGraphSyncService {
     }
 
     private void bindPreparedInstance(TimeseriesInstanceConfig instance) {
-        String name = nodeName(instance);
-        synchronized (lock(instance.getGraphId(), instance.getDeviceName())) {
-            GraphApiClient.Entity device = requireDevice(instance.getGraphId(), instance.getDeviceName());
+        GraphApiClient.Entity device = present(instance.getDeviceKey())
+                ? client.findEntityByDeviceKey(instance.getGraphId(), instance.getDeviceKey())
+                        .orElseGet(() -> requireDevice(instance.getGraphId(), instance.getDeviceName()))
+                : requireDevice(instance.getGraphId(), instance.getDeviceName());
+        String name = device.name() + "_" + instance.getAttributeName() + "_sequence";
+        synchronized (lock(instance.getGraphId(), device.name())) {
             Map<String, Object> metadata = new LinkedHashMap<>();
             metadata.put("projectId", instance.getProjectId());
             metadata.put("sequenceId", instance.getSequenceId());
-            metadata.put("deviceName", instance.getDeviceName());
+            metadata.put("deviceName", device.name());
             metadata.put("attributeName", instance.getAttributeName());
             metadata.put("dataType", instance.getDataType());
             GraphApiClient.Entity sequence = client.findEntity(instance.getGraphId(), name).orElseGet(() ->
@@ -153,7 +153,9 @@ public class DeviceGraphSyncService {
             }
             client.link(instance.getGraphId(), List.of(GraphApiClient.relation(
                     device.id(), sequence.id(), properties.getDeviceRelation())));
-            instance.setDeviceInstanceId(device.id());
+            instance.setGraphDeviceId(device.id());
+            instance.setGraphDeviceName(device.name());
+            if (!present(instance.getDeviceInstanceId())) instance.setDeviceInstanceId(device.id());
             instance.setTimeseriesNodeId(sequence.id());
             LOG.info("Graph instance binding success: project={} sequence={} graph={}",
                     instance.getProjectId(), instance.getSequenceId(), instance.getGraphId());
@@ -174,6 +176,7 @@ public class DeviceGraphSyncService {
                 probe.setSequenceId(job.getSequenceId());
                 probe.setGraphId(job.getGraphId());
                 probe.setDeviceName(job.getDeviceName());
+                probe.setDeviceKey(job.getDeviceKey());
                 probe.setAttributeName(job.getAttributeName());
                 probe.setDataType(job.getDataType());
                 bindPreparedInstance(probe);
@@ -196,7 +199,9 @@ public class DeviceGraphSyncService {
                     || !Objects.equals(current.getAttributeName(), job.getAttributeName())) {
                 return null;
             }
-            current.setDeviceInstanceId(resolved.getDeviceInstanceId());
+            current.setGraphDeviceId(resolved.getGraphDeviceId());
+            current.setGraphDeviceName(resolved.getGraphDeviceName());
+            if (!present(current.getDeviceInstanceId())) current.setDeviceInstanceId(resolved.getGraphDeviceId());
             current.setTimeseriesNodeId(resolved.getTimeseriesNodeId());
             return current;
         });
@@ -216,7 +221,8 @@ public class DeviceGraphSyncService {
         else value = point.getStringValue();
         if (value == null || point.getTime() == null) return;
         Sample sample = new Sample(instance.getProjectId(), instance.getSequenceId(), instance.getGraphId(),
-                instance.getDeviceName(), instance.getAttributeName(), point.getTime(), value);
+                present(instance.getGraphDeviceName()) ? instance.getGraphDeviceName() : instance.getDeviceName(),
+                instance.getAttributeName(), point.getTime(), value);
         samples.computeIfAbsent(new SequenceKey(point.getProjectId(), point.getSequenceId()), key -> new SampleState())
                 .accept(sample);
     }
@@ -349,10 +355,6 @@ public class DeviceGraphSyncService {
         if ("CONSTRAINT_CHECK".equals(event.getEventSource())) return "VIOLATED";
         String handleStatus = event.getHandleStatus();
         return handleStatus == null || handleStatus.isBlank() ? "UNHANDLED" : handleStatus;
-    }
-
-    private static String nodeName(TimeseriesInstanceConfig instance) {
-        return instance.getDeviceName() + "_" + instance.getAttributeName() + "_sequence";
     }
 
     private Object lock(String graphId, String deviceName) {

@@ -273,6 +273,7 @@ public class TimeseriesCoreGrpcClient {
                             .setVariable(nullToEmpty(term.getVariable()))
                             .setCoefficient(term.getCoefficient() != null ? term.getCoefficient() : 0.0)
                             .setSampleOffset(term.getSampleOffset() != null ? term.getSampleOffset() : 0L)
+                            .setWindowMs(term.getWindowMs() == null ? 0L : term.getWindowMs())
                             .setAggregation(toConstraintAggregation(term.getAggregation()))
                             .build());
                 }
@@ -292,6 +293,9 @@ public class TimeseriesCoreGrpcClient {
             return ConstraintAggregation.CONSTRAINT_AGGREGATION_SAMPLE;
         }
         return switch (aggregation.trim().toUpperCase()) {
+            case "COUNT" -> ConstraintAggregation.CONSTRAINT_AGGREGATION_COUNT;
+            case "RATE" -> ConstraintAggregation.CONSTRAINT_AGGREGATION_RATE;
+            case "LATEST" -> ConstraintAggregation.CONSTRAINT_AGGREGATION_LATEST;
             case "AVERAGE" -> ConstraintAggregation.CONSTRAINT_AGGREGATION_AVERAGE;
             case "MAXIMUM" -> ConstraintAggregation.CONSTRAINT_AGGREGATION_MAXIMUM;
             case "MINIMUM" -> ConstraintAggregation.CONSTRAINT_AGGREGATION_MINIMUM;

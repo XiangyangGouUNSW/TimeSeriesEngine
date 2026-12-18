@@ -13,6 +13,8 @@ public class InstanceConfigVO {
     private String categoryId;
     private String categoryName;
     private String deviceInstanceId;
+    private String graphDeviceId;
+    private String graphDeviceName;
     private String deviceName;
     private String deviceKey;
     private String attributeName;

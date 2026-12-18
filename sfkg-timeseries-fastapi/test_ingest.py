@@ -35,6 +35,22 @@ class IngestTest(unittest.TestCase):
             }]),
         }
 
+    def test_graph_binding_and_legacy_device_repair(self):
+        self.task.products[self.message["productKey"]].graphId = "g1"
+        configs, _ = prepare(self.task, self.message)
+        config = next(iter(configs.values()))
+        legacy = dict(config, deviceInstanceId="kg-1", deviceName="KG name", timeseriesNodeId="ts-1")
+        bound = dict(config, graphDeviceId="kg-1", timeseriesNodeId="ts-1")
+        service = Service(None)
+        service.post = Mock(side_effect=[[legacy], [bound], [bound], [dict(legacy, dataSourceId="other")]])
+        service.request = Mock()
+        service.ensure_sequence(config)
+        service.ensure_sequence(config)
+        with self.assertRaises(ServiceError):
+            service.ensure_sequence(config)
+        service.request.assert_called_once_with("PUT", "/api/timeseries/instances",
+                                                 dict(config, deviceName="KG name"))
+
     def test_complete_sample_mapping(self):
         values = {"double": "28.16", "int64": 1, "bool": False, "string": "V1.1"}
         product = self.task.products[self.message["productKey"]]
@@ -160,6 +176,19 @@ class IngestTest(unittest.TestCase):
                 self.assertEqual(created.status_code, 201)
                 path = api + "/devices/" + created.json()["data"]["id"]
                 self.assertEqual(client.put(path, json={**device, "name": "新名字"}).status_code, 200)
+                device_id = created.json()["data"]["id"]
+                sequence = {"deviceInstanceId": device_id, "sequenceId": "s1", "graphId": "g1"}
+                with patch("main.project_request", return_value=[sequence]):
+                    tree = client.get(api + "/table-tree?unboundDevices=true").json()["data"]
+                    self.assertEqual(tree[0]["children"][0]["displayName"], "新名字")
+                    sequence.update(graphDeviceId="kg1", graphDeviceName="图谱名称")
+                    self.assertEqual(client.get(api + "/table-tree?unboundDevices=true").json()["data"], [])
+                    tree = client.get(api + "/table-tree", params={"keyword": "图谱"}).json()["data"]
+                    self.assertEqual(tree[0]["children"][0]["deviceInstanceId"], device_id)
+                with patch("main.read_service", side_effect=[[sequence], [], [], [{"forecastObjects": ["s1"]}], []]):
+                    data = client.get(api + "/overview").json()["data"]
+                    self.assertEqual(data["devices"][0]["displayName"], "图谱名称")
+                    self.assertEqual(data["deviceCount"], 1)
                 self.assertEqual(client.delete(api + "/kafka/tasks/alpha").status_code, 409)
                 self.assertEqual(client.delete(api + "/kafka/tasks/beta").status_code, 200)
                 service = Mock()

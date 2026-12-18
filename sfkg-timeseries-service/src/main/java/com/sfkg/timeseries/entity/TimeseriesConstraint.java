@@ -35,7 +35,8 @@ public class TimeseriesConstraint {
         private String variable;
         private Double coefficient;
         private Long sampleOffset;
-        // SAMPLE / AVERAGE / MAXIMUM / MINIMUM
+        private Long windowMs;
+        // SAMPLE / LATEST / AVERAGE / MAXIMUM / MINIMUM / COUNT / RATE
         private String aggregation;
     }
 }
