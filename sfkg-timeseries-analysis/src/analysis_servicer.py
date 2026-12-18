@@ -1,4 +1,4 @@
-"""P 端对外 gRPC 服务：实现 TimeseriesAnalysisService 的 7 个 RPC。
+"""P 端对外 gRPC 服务：实现 TimeseriesAnalysisService 的 RPC。
 
 注册制：SyncXxxTask 只把任务登记进 TaskRegistry（立即 ACK，不跑），
 执行交给 Scheduler 周期调度；Query 从 ResultRepository 轮询结果；
@@ -46,14 +46,15 @@ def _ack(task_id: str, accepted: bool, status: int, message: str) -> pb.TaskAck:
 
 
 class AnalysisServicer(pb_grpc.TimeseriesAnalysisServiceServicer):
-    """实现 S 定义的 TimeseriesAnalysisService 的 7 个 RPC。
+    """实现 S 定义的 TimeseriesAnalysisService 的 RPC。
 
     职责边界：注册任务、改状态、查结果。执行在 Scheduler，这里不跑引擎，
     每个 RPC 都是快路径（毫秒级返回，不阻塞 S）。
     """
 
     def __init__(self, registry: TaskRegistry, repository: ResultRepository,
-                 engine: AnalysisEngine | None = None):
+                 engine: AnalysisEngine | None = None, scheduler=None):
+        self._scheduler = scheduler
         self._registry = registry        # TaskRegistry：任务配置 + 启停状态
         self._repository = repository    # ResultRepository：每任务最近结果
         self._engine = engine            # 保留引用（供工具/测试直接调用）
@@ -130,6 +131,16 @@ class AnalysisServicer(pb_grpc.TimeseriesAnalysisServiceServicer):
         return self._sync_task(request, TaskKind.FORECAST, "ForecastTask")
 
     # ---- 任务状态（真正生效：停用/删除/恢复）----
+
+    def RunTaskOnce(self, request, context):
+        if not request.project_id or not request.task_id or request.task_kind not in ("forecast", "anomaly"):
+            return _ack(request.task_id, False, pb.ANALYSIS_STATUS_INVALID_REQUEST, "项目、任务和类型必须有效")
+        accepted = self._scheduler is not None and self._scheduler.run_once(
+            request.project_id, request.task_id, request.task_kind)
+        if not accepted:
+            return _ack(request.task_id, False, pb.ANALYSIS_STATUS_FAILED,
+                        "任务不存在、未启用、已在执行或队列已满")
+        return _ack(request.task_id, True, pb.ANALYSIS_STATUS_SUCCESS, "任务已入队")
 
     def UpdateTaskStatus(self, request: pb.AnalysisUpdateTaskStatusRequest,
                          context: grpc.ServicerContext) -> pb.TaskAck:

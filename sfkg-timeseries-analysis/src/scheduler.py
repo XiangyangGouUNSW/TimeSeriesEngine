@@ -151,6 +151,14 @@ class Scheduler(threading.Thread):
                         self._train_queue.qsize(), self._train_queue.maxsize,
                         self._infer_queue.qsize(), self._infer_queue.maxsize)
 
+    def run_once(self, project_id: str, task_id: str, kind: str) -> bool:
+        rec = self.registry.get(project_id, task_id)
+        if rec is None or rec.kind.value != kind or rec.status != TaskStatus.ENABLED:
+            return False
+        if self.engine.needs_training(rec.task, rec.kind, rec.config_version):
+            return self._enqueue(self._train_queue, self._train_inflight, rec, "train")
+        return self._enqueue(self._infer_queue, self._infer_inflight, rec, "infer")
+
     def _enqueue(self, q: queue.Queue, inflight: set[str], rec: TaskRecord,
                  pool: str) -> bool:
         """入队：先加 inflight 再 put_nowait；队列满回滚 inflight 并跳过。
@@ -161,7 +169,7 @@ class Scheduler(threading.Thread):
         """
         key = _job_key(rec.project_id, rec.task_id)
         with self._inflight_lock:
-            if key in inflight:
+            if key in self._train_inflight or key in self._infer_inflight:
                 return False
             inflight.add(key)
         try:

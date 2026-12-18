@@ -12,6 +12,7 @@ import "google/protobuf/empty.proto";
 service TimeseriesAnalysisService {
   rpc SyncAnomalyTask (AnalysisSyncAnomalyTaskRequest) returns (TaskAck);
   rpc SyncForecastTask (AnalysisSyncForecastTaskRequest) returns (TaskAck);
+  rpc RunTaskOnce (AnalysisRunTaskOnceRequest) returns (TaskAck);
   rpc UpdateTaskStatus (AnalysisUpdateTaskStatusRequest) returns (TaskAck);
   rpc QueryAnomalyResults (QueryAnomalyResultsRequest) returns (QueryAnomalyResultsResponse);
   rpc QueryForecastResults (QueryForecastResultsRequest) returns (QueryForecastResultsResponse);
@@ -196,6 +197,12 @@ message TaskAck {
   AnalysisStatus status = 3;
   string message = 4;
   int64 updated_at_ms = 5;
+}
+
+message AnalysisRunTaskOnceRequest {
+  string project_id = 1;
+  string task_id = 2;
+  string task_kind = 3;
 }
 
 message AnalysisUpdateTaskStatusRequest {

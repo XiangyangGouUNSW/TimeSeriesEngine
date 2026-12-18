@@ -88,7 +88,7 @@ def serve() -> None:
         train_timeout_s=sched_cfg.get("train_timeout_s", 300.0),
         infer_timeout_s=sched_cfg.get("infer_timeout_s", 60.0))
     servicer = AnalysisServicer(registry=registry, repository=repository,
-                                engine=engine)
+                                engine=engine, scheduler=scheduler)
 
     server = grpc.server(futures.ThreadPoolExecutor(
         max_workers=server_cfg.get("max_workers", 4)))
