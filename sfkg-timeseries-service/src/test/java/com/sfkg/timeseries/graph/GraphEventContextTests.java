@@ -19,7 +19,7 @@ import org.springframework.boot.test.context.SpringBootTest;
         "timeseries.auth.bootstrap-username=graph-test-admin",
         "timeseries.auth.bootstrap-password=graph-test-only-password",
         "timeseries.data-ingest.enabled=false", "timeseries.data-ingest.read-from-gstore=false",
-        "timeseries.grpc.core-enabled=false", "timeseries.grpc.analysis-enabled=false",
+        "timeseries.grpc.sparql-enabled=false", "timeseries.grpc.core-enabled=false", "timeseries.grpc.analysis-enabled=false",
         "timeseries.graph-api.enabled=false", "timeseries.graph-api.event-flush-millis=1000000",
         "timeseries.graph-api.update-interval-millis=1000000"
 })

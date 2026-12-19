@@ -46,7 +46,11 @@ public class GraphApiClient {
     }
 
     public record Entity(String id, String name, String type, String description,
-                         Map<String, Object> attributes) {}
+                         Map<String, Object> attributes) {
+        String iri() {
+            return new String(Base64.getUrlDecoder().decode(id), StandardCharsets.UTF_8);
+        }
+    }
 
     public void validateConfiguration() {
         // 图谱内部接口关闭鉴权时可以不配 bearer-token；仅保留 scene-ids 校验。

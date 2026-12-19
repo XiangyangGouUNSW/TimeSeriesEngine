@@ -35,6 +35,8 @@ public class DeviceGraphSyncService {
     private final TimeseriesMemoryCache cache;
     private final GraphEventOutbox outbox;
     private final ObjectMapper json;
+    @Autowired
+    private AttributeWatchService watches;
     private GraphBindingOutbox bindingOutbox;
     private TimeseriesInstanceConfigMapper instanceConfigMapper;
     private final Object[] deviceLocks = new Object[64];
@@ -76,6 +78,9 @@ public class DeviceGraphSyncService {
             instance.setGraphId(previous.getGraphId());
             instance.setDeviceName(previous.getDeviceName());
             instance.setAttributeName(previous.getAttributeName());
+        }
+        if (!present(instance.getPropertyIri()) && previous != null) {
+            instance.setPropertyIri(previous.getPropertyIri());
         }
         boolean any = present(instance.getGraphId()) || present(instance.getDeviceName())
                 || present(instance.getAttributeName());
@@ -214,15 +219,16 @@ public class DeviceGraphSyncService {
         if (!properties.isEnabled()) return;
         TimeseriesInstanceConfig instance = cache.getInstanceBySequenceId(point.getProjectId(), point.getSequenceId());
         if (instance == null || !hasBinding(instance) || !present(instance.getTimeseriesNodeId())) return;
-        String value;
-        if (point.getDoubleValue() != null) value = Double.toString(point.getDoubleValue());
-        else if (point.getInt64Value() != null) value = Long.toString(point.getInt64Value());
-        else if (point.getBoolValue() != null) value = Boolean.toString(point.getBoolValue());
+        Object value;
+        if (point.getDoubleValue() != null) value = point.getDoubleValue();
+        else if (point.getInt64Value() != null) value = point.getInt64Value();
+        else if (point.getBoolValue() != null) value = point.getBoolValue();
         else value = point.getStringValue();
         if (value == null || point.getTime() == null) return;
         Sample sample = new Sample(instance.getProjectId(), instance.getSequenceId(), instance.getGraphId(),
                 present(instance.getGraphDeviceName()) ? instance.getGraphDeviceName() : instance.getDeviceName(),
-                instance.getAttributeName(), point.getTime(), value);
+                instance.getAttributeName(), present(instance.getPropertyIri())
+                        ? instance.getPropertyIri() : instance.getAttributeName(), point.getTime(), value);
         samples.computeIfAbsent(new SequenceKey(point.getProjectId(), point.getSequenceId()), key -> new SampleState())
                 .accept(sample);
     }
@@ -238,12 +244,20 @@ public class DeviceGraphSyncService {
         });
         for (var group : groups.entrySet()) {
             try {
+                Map<String, Sample> written = new LinkedHashMap<>();
+                group.getValue().forEach(sample -> written.merge(sample.attributeName(), sample,
+                        (a, b) -> a.time() > b.time() ? a : b));
+                GraphApiClient.Entity device;
                 synchronized (lock(group.getKey().graphId(), group.getKey().deviceName())) {
-                    GraphApiClient.Entity device = requireDevice(group.getKey().graphId(), group.getKey().deviceName());
+                    device = requireDevice(group.getKey().graphId(), group.getKey().deviceName());
                     Map<String, Object> patch = new LinkedHashMap<>();
-                    group.getValue().forEach(sample -> patch.put(sample.attributeName(), sample.value()));
+                    written.forEach((name, sample) -> patch.put(name, sample.value().toString()));
                     client.updateAttributes(group.getKey().graphId(), device, patch);
                     group.getValue().forEach(sample -> samples.get(new SequenceKey(sample.projectId(), sample.sequenceId())).complete(sample));
+                }
+                if (watches != null) {
+                    written.values().forEach(sample -> watches.notifyWritten(sample.graphId(), device,
+                            sample.propertyIri(), sample.value(), sample.time()));
                 }
                 LOG.info("Graph sampled attribute update success: graph={} device={} attributes={}",
                         group.getKey().graphId(), group.getKey().deviceName(), group.getValue().size());
@@ -365,7 +379,7 @@ public class DeviceGraphSyncService {
     private record SequenceKey(String projectId, String sequenceId) {}
     private record DeviceKey(String graphId, String deviceName) {}
     private record Sample(String projectId, String sequenceId, String graphId, String deviceName,
-                          String attributeName, long time, String value) {}
+                          String attributeName, String propertyIri, long time, Object value) {}
     private static final class SampleState {
         private long newestTime = Long.MIN_VALUE;
         private Sample sample;

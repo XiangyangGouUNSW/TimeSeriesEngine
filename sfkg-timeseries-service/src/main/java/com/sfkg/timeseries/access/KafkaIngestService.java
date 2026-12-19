@@ -96,6 +96,7 @@ class KafkaIngestService {
                 c.setDataSourceId(task.dataSourceId()); c.setCategoryId(attr.categoryId());
                 c.setSeriesKind(attr.seriesKind()); c.setDataType(attr.dataType()); c.setAccessStatus("ENABLE");
                 c.setGraphId(table.graphId());
+                c.setPropertyIri(attr.propertyIri());
                 c.setAttributeName(table.graphId() != null && attr.graphAttributeName() != null
                         && !attr.graphAttributeName().isEmpty() ? attr.graphAttributeName() : k);
                 return c;

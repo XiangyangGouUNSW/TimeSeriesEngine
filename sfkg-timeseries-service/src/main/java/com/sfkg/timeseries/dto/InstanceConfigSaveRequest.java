@@ -14,6 +14,7 @@ public class InstanceConfigSaveRequest {
     private String deviceName;
     private String deviceKey;
     private String attributeName;
+    private String propertyIri;
     private String graphId;
     private String dataSourceId;
     private String dataType;

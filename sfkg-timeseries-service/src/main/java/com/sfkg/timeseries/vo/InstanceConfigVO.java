@@ -18,6 +18,7 @@ public class InstanceConfigVO {
     private String deviceName;
     private String deviceKey;
     private String attributeName;
+    private String propertyIri;
     private String graphId;
     private String timeseriesNodeId;
     private String dataSourceId;

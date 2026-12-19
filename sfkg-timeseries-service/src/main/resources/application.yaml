@@ -66,6 +66,8 @@ timeseries:
     auth-api-timeout-millis: ${TIMESERIES_AUTH_API_TIMEOUT_MILLIS:5000}
     role-permission-file: ${TIMESERIES_AUTH_ROLE_PERMISSION_FILE:classpath:role-permission-mappings.json}
   grpc:
+    sparql-enabled: ${TIMESERIES_SPARQL_GRPC_ENABLED:true}
+    sparql-address: ${TIMESERIES_SPARQL_GRPC_ADDRESS:localhost:50054}
     core-enabled: ${TIMESERIES_CORE_GRPC_ENABLED:true}
     analysis-enabled: ${TIMESERIES_ANALYSIS_GRPC_ENABLED:true}
     server-port: ${TIMESERIES_GRPC_SERVER_PORT:9105}

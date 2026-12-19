@@ -54,7 +54,7 @@ final class AccessModels {
     }
 
     record Attribute(String categoryId, String dataType, String seriesKind, String unit,
-                     long samplingIntervalMs, String graphAttributeName) {
+                     long samplingIntervalMs, String graphAttributeName, String propertyIri) {
         Attribute {
             if (categoryId != null && categoryId.isBlank()) categoryId = null;
             check(List.of("double","int64","bool","string").contains(text(dataType,"dataType")), "Invalid dataType");

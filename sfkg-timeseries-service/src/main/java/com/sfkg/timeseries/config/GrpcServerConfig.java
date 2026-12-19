@@ -2,6 +2,7 @@ package com.sfkg.timeseries.config;
 
 import com.sfkg.timeseries.grpc.server.AnomalyResultReceiverGrpcService;
 import com.sfkg.timeseries.grpc.server.ConstraintResultReceiverGrpcService;
+import com.sfkg.timeseries.graph.AttributeWatchService;
 import io.grpc.Server;
 import io.grpc.ServerBuilder;
 import jakarta.annotation.PreDestroy;
@@ -22,6 +23,7 @@ public class GrpcServerConfig {
     private final GrpcClientProperties grpcProperties;
     private final int grpcServerPort;
     private final int analysisReceiverPort;
+    private final AttributeWatchService watches;
     private Server server;
     private Server analysisServer;
 
@@ -29,25 +31,26 @@ public class GrpcServerConfig {
             AnomalyResultReceiverGrpcService anomalyResultReceiverService,
             ConstraintResultReceiverGrpcService constraintResultReceiverService,
             GrpcClientProperties grpcProperties,
+            AttributeWatchService watches,
             @Value("${timeseries.grpc.server-port:9105}") int grpcServerPort,
             @Value("${timeseries.grpc.analysis-receiver-port:9106}") int analysisReceiverPort) {
         this.anomalyResultReceiverService = anomalyResultReceiverService;
         this.constraintResultReceiverService = constraintResultReceiverService;
         this.grpcProperties = grpcProperties;
+        this.watches = watches;
         this.grpcServerPort = grpcServerPort;
         this.analysisReceiverPort = analysisReceiverPort;
     }
 
     @jakarta.annotation.PostConstruct
     public void start() throws IOException {
-        if (grpcProperties.isCoreEnabled()) {
-            server = ServerBuilder.forPort(grpcServerPort)
-                    .addService(constraintResultReceiverService)
-                    .build()
-                    .start();
-            LOG.info("gRPC receiver server started on port {} (Constraint)", grpcServerPort);
-        } else {
-            LOG.info("Core gRPC communication disabled; constraint result receiver not started");
+        if (grpcProperties.isCoreEnabled() || watches.isEnabled()) {
+            var builder = ServerBuilder.forPort(grpcServerPort);
+            if (grpcProperties.isCoreEnabled()) builder.addService(constraintResultReceiverService);
+            if (watches.isEnabled()) builder.addService(watches);
+            server = builder.build().start();
+            LOG.info("gRPC receiver port={} constraint={} attributeWatch={}", grpcServerPort,
+                    grpcProperties.isCoreEnabled(), watches.isEnabled());
         }
 
         if (grpcProperties.isAnalysisEnabled()) {
