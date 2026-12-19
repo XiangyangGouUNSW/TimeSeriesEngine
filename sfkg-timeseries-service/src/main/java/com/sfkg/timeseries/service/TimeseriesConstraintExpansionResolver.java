@@ -15,6 +15,9 @@ import org.springframework.stereotype.Component;
 @Component
 public class TimeseriesConstraintExpansionResolver {
 
+    @org.springframework.beans.factory.annotation.Autowired
+    private com.sfkg.timeseries.access.DeviceConstraintBindings products;
+
     private final TimeseriesMemoryCache memoryCache;
 
     public TimeseriesConstraintExpansionResolver(TimeseriesMemoryCache memoryCache) {
@@ -24,6 +27,14 @@ public class TimeseriesConstraintExpansionResolver {
     public List<ExpandedConstraintRule> expandConstraint(TimeseriesConstraint constraint) {
         if (constraint == null) {
             return List.of();
+        }
+        if (constraint.getProductKey() != null) {
+            var rules = new ArrayList<ExpandedConstraintRule>();
+            products.expand(constraint,memoryCache).forEach((device,mapping) ->
+                    rules.add(new ExpandedConstraintRule(
+                            buildExpandedConstraintId(constraint.getConstraintId(),mapping),mapping,
+                            buildExpandedOrGroupId(constraint.getOrGroupId(),mapping),device)));
+            return rules;
         }
         Map<String, String> rawMapping = constraint.getVariableMapping() != null
                 ? constraint.getVariableMapping()

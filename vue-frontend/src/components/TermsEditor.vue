@@ -36,7 +36,7 @@ function setField(i, key, value) {
   <div class="terms-editor">
     <div v-if="modelValue.length" class="term-head">
       <span class="t-var">变量名</span>
-      <span class="t-seq">映射ID（{{ level === 'category' ? '类别' : '实例' }}）</span>
+      <span class="t-seq">映射ID（{{ level === 'category' ? '属性键' : '实例' }}）</span>
       <span class="t-coef">系数</span>
       <span class="t-offset">偏移 / 窗口(ms)</span>
       <span class="t-agg">聚合方式</span>
@@ -55,7 +55,7 @@ function setField(i, key, value) {
         <RefInput
           :field="{
             name: 'mappingId',
-            placeholder: level === 'category' ? '按子串匹配选择已有类别' : '按子串匹配选择已有实例',
+            placeholder: level === 'category' ? '选择设备属性键' : '按子串匹配选择已有实例',
           }"
           :options="level === 'category' ? categoryOptions : options"
           :model-value="t.mappingId || ''"

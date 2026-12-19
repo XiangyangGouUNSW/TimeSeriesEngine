@@ -60,6 +60,9 @@ public class TimeseriesSemanticServiceImpl implements TimeseriesSemanticService 
 
     private static final Logger LOG = LoggerFactory.getLogger(TimeseriesSemanticServiceImpl.class);
 
+    @org.springframework.beans.factory.annotation.Autowired
+    private com.sfkg.timeseries.access.DeviceConstraintBindings products;
+
     private final TimeseriesCategoryMapper categoryMapper;
     private final TimeseriesConstraintMapper constraintMapper;
     private final TimeseriesRelationMapper relationMapper;
@@ -229,6 +232,7 @@ public class TimeseriesSemanticServiceImpl implements TimeseriesSemanticService 
             ConstraintVO first = items.get(0);
             ConstraintGroupVO group = new ConstraintGroupVO();
             group.setProjectId(first.getProjectId());
+            group.setProductKey(first.getProductKey());
             group.setRuleSetId(first.getRuleSetId());
             group.setRuleInstanceId(first.getRuleInstanceId());
             group.setMemberCount(items.size());
@@ -236,6 +240,10 @@ public class TimeseriesSemanticServiceImpl implements TimeseriesSemanticService 
                     .map(ConstraintVO::getRuleInstanceId)
                     .filter(id -> id != null && !id.isBlank())
                     .distinct().count());
+            if (first.getProductKey() != null) {
+                var template = memoryCache.getConstraint(first.getProjectId(),first.getConstraintId()).orElseThrow();
+                group.setInstanceCount(constraintExpansionResolver.expandConstraint(template).size());
+            }
             group.setEffectiveStatus(aggregateStatus(items, ConstraintVO::getEffectiveStatus));
             group.setConfirmStatus(aggregateStatus(items, ConstraintVO::getConfirmStatus));
             group.setOrGroupIds(items.stream()
@@ -298,11 +306,16 @@ public class TimeseriesSemanticServiceImpl implements TimeseriesSemanticService 
             if (member == null) {
                 throw new BusinessException("constraint batch contains null member");
             }
+            if (member.getProjectId() != null && !projectId.equals(member.getProjectId()))
+                throw new BusinessException("constraint member projectId mismatch");
+            if (member.getProductKey() != null && !member.getProductKey().equals(request.getProductKey()))
+                throw new BusinessException("set productKey on the rule set, not on individual members");
+            member.setProductKey(request.getProductKey());
             member.setProjectId(projectId);
             member.setRuleSetId(ruleSetId);
             validateOrGroupId(member.getOrGroupId());
             validateConstraintExpression(member.getConstraintExpression());
-            validateVariableMapping(projectId, member.getVariableMapping());
+            validateBinding(member);
             if (member.getTerms() == null || member.getTerms().isEmpty()) {
                 throw new BusinessException("constraint terms must not be empty: " + member.getConstraintName());
             }
@@ -317,6 +330,14 @@ public class TimeseriesSemanticServiceImpl implements TimeseriesSemanticService 
 
             // 类别映射在此处物化：一个成员可能展开成多台设备各自的实例级约束。
             TimeseriesConstraint probe = toConstraintEntity(member, baseId, projectId, user);
+            if (member.getProductKey() != null) {
+                if (!seenIds.add(baseId) || memoryCache.getConstraint(projectId,baseId).isPresent())
+                    throw new BusinessException("duplicate constraint: " + baseId);
+                probe.setRuleInstanceId("product:" + member.getProductKey());
+                entities.add(probe);
+                createdIds.add(baseId);
+                continue;
+            }
             List<ExpandedConstraintRule> rules = constraintExpansionResolver.expandConstraint(probe);
             if (rules.isEmpty()) {
                 throw new BusinessException("constraint mapping must resolve to at least one sequence: " + baseId);
@@ -354,6 +375,8 @@ public class TimeseriesSemanticServiceImpl implements TimeseriesSemanticService 
             memoryCache.putConstraint(entity);
         }
         coreGrpcClient.syncConstraintConfigs(entities);
+        if (request.getProductKey() != null)
+            createdIds.forEach(id -> reSyncTasksForConstraint(projectId,id));
         return createdIds;
     }
 
@@ -419,13 +442,29 @@ public class TimeseriesSemanticServiceImpl implements TimeseriesSemanticService 
         return null;
     }
 
+    private void validateBinding(ConstraintSaveRequest request) {
+        if (request.getProductKey() == null) {
+            validateVariableMapping(request.getProjectId(),request.getVariableMapping());
+            return;
+        }
+        cacheManager.ensureTableLoaded(CachedTable.INSTANCE_CONFIG);
+        products.validate(request);
+        if (request.getTerms() != null && request.getTerms().stream().anyMatch(t ->
+                t == null || !request.getVariableMapping().containsKey(t.getVariable())))
+            throw new BusinessException("Every term must reference a mapped attribute");
+    }
+
+    public void refreshProductTasks(String projectId,List<TimeseriesConstraint> templates) {
+        templates.forEach(c -> reSyncTasksForConstraint(projectId,c.getConstraintId()));
+    }
+
     private String doSaveConstraint(ConstraintSaveRequest request) {
         if (request == null) {
             throw new BusinessException("constraint request must not be null");
         }
         request.setProjectId(ProjectIdValidator.require(request.getProjectId()));
         validateConstraintExpression(request.getConstraintExpression());
-        validateVariableMapping(request.getProjectId(), request.getVariableMapping());
+        validateBinding(request);
         if (request.getTerms() == null || request.getTerms().isEmpty()) {
             throw new BusinessException("constraint terms must not be empty");
         }
@@ -438,7 +477,7 @@ public class TimeseriesSemanticServiceImpl implements TimeseriesSemanticService 
         ruleProbe.setRuleSetId(request.getRuleSetId());
         ruleProbe.setVariableMapping(request.getVariableMapping());
         // ruleInstanceId 由服务端按设备自动生成；具名成员仍要求只展开一条序列。
-        String instanceToken = namedCombinationDeviceToken(ruleProbe);
+        String instanceToken = request.getProductKey() == null ? namedCombinationDeviceToken(ruleProbe) : "product:" + request.getProductKey();
         cacheManager.ensureTableLoaded(CachedTable.CONSTRAINT);
         String constraintId = request.getConstraintId() == null
                 ? SemanticId.generate(
@@ -452,6 +491,11 @@ public class TimeseriesSemanticServiceImpl implements TimeseriesSemanticService 
                 memoryCache.getConstraint(
                         request != null ? request.getProjectId() : null, constraintId).orElse(null));
 
+        if (previous != null && (previous.getProductKey() != null || request.getProductKey() != null)
+                && (!Objects.equals(previous.getProductKey(),request.getProductKey())
+                || !Objects.equals(previous.getVariableMapping(),request.getVariableMapping())
+                || !Objects.equals(previous.getRuleSetId(),request.getRuleSetId())))
+            throw new BusinessException("Disable the previous rule and create a new ID to change device bindings");
         String user = CurrentAuditUser.username();
         TimeseriesConstraint entity = memoryCache.computeConstraint(
                 request != null ? request.getProjectId() : null, constraintId, existing -> {
@@ -931,6 +975,7 @@ public class TimeseriesSemanticServiceImpl implements TimeseriesSemanticService 
         TimeseriesConstraint snapshot = new TimeseriesConstraint();
         snapshot.setProjectId(source.getProjectId());
         snapshot.setConstraintId(source.getConstraintId());
+        snapshot.setProductKey(source.getProductKey());
         snapshot.setConstraintName(source.getConstraintName());
         snapshot.setConstraintDescription(source.getConstraintDescription());
         snapshot.setConstraintExpression(source.getConstraintExpression());
@@ -991,6 +1036,7 @@ public class TimeseriesSemanticServiceImpl implements TimeseriesSemanticService 
             return true;
         }
         return equalsIfPresent(request.getProjectId(), entity.getProjectId())
+                && equalsIfPresent(request.getProductKey(),entity.getProductKey())
                 && equalsIfPresent(request.getConstraintId(), entity.getConstraintId())
                 && equalsIfPresent(request.getRuleSetId(), entity.getRuleSetId())
                 && equalsIfPresent(request.getRuleInstanceId(), entity.getRuleInstanceId())

@@ -123,7 +123,7 @@ class KafkaIngestService {
                 instances.createInstanceConfig(c);
                 return;
             }
-            if (!c.getCategoryId().equals(row.getCategoryId()) || !c.getDeviceKey().equals(row.getDeviceKey())
+            if (!Objects.equals(c.getCategoryId(),row.getCategoryId()) || !c.getDeviceKey().equals(row.getDeviceKey())
                     || !c.getDataType().equals(row.getDataType()) || !c.getSeriesKind().equals(row.getSeriesKind()))
                 throw new Failure(502,"Registered sequence does not match the device mapping");
             if (!c.getDeviceInstanceId().equals(row.getDeviceInstanceId())) {

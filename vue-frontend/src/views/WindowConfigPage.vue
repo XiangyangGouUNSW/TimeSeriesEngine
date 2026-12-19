@@ -59,7 +59,7 @@ async function submit() {
       <div class="grid">
         <div class="field">
           <label>项目ID</label>
-          <input v-model="form.projectId" placeholder="留空 = 默认项目" />
+          <input :value="form.projectId" readonly />
         </div>
         <div class="field">
           <label>窗口大小 windowSizeMs（毫秒）<span class="req">*</span></label>

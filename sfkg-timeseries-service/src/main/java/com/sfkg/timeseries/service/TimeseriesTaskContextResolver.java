@@ -229,7 +229,7 @@ public class TimeseriesTaskContextResolver {
                         .forEach(constraintIds::add);
                 // 实例标识统一成约束上实际使用的 ruleInstanceId，保证与 Core 侧 clause key 一致
                 java.util.Set<String> tokens = matched.stream()
-                        .map(c -> RuleInstanceMatcher.normalize(c.getRuleInstanceId()))
+                        .flatMap(c -> runtimeTokens(c,constraintIds))
                         .filter(token -> !token.isEmpty())
                         .collect(java.util.stream.Collectors.toCollection(java.util.LinkedHashSet::new));
                 if (tokens.isEmpty()) {
@@ -251,10 +251,8 @@ public class TimeseriesTaskContextResolver {
                             c, targetIds, contextSeqIds,
                             task.getConstraintIds() != null && task.getConstraintIds().contains(c.getConstraintId()))
                             .stream().anyMatch(constraintIds::contains))
-                    .map(c -> ForecastRuleSetInstanceRef.newBuilder()
-                            .setRuleSetId(c.getRuleSetId())
-                            .setRuleInstanceId(c.getRuleInstanceId() == null ? "" : c.getRuleInstanceId())
-                            .build())
+                    .flatMap(c -> runtimeTokens(c,constraintIds).map(token -> ForecastRuleSetInstanceRef.newBuilder()
+                            .setRuleSetId(c.getRuleSetId()).setRuleInstanceId(token).build()))
                     .distinct()
                     .forEach(ctx::addRuleSetInstances);
         }
@@ -445,5 +443,12 @@ public class TimeseriesTaskContextResolver {
 
     private String nullToEmpty(String value) {
         return value == null ? "" : value;
+    }
+    private java.util.stream.Stream<String> runtimeTokens(TimeseriesConstraint c,Set<String> ids) {
+        if (c.getProductKey() == null)
+            return java.util.stream.Stream.of(RuleInstanceMatcher.normalize(c.getRuleInstanceId()));
+        return constraintExpansionResolver.expandConstraint(c).stream()
+                .filter(rule -> ids.contains(rule.constraintId()))
+                .map(rule -> rule.deviceId());
     }
 }

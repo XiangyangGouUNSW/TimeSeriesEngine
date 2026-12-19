@@ -11,6 +11,7 @@ import com.sfkg.timeseries.vo.AnomalyTaskVO;
 import java.util.List;
 import org.springframework.http.MediaType;
 import org.springframework.web.bind.annotation.GetMapping;
+import org.springframework.web.bind.annotation.RequestAttribute;
 import org.springframework.web.bind.annotation.PatchMapping;
 import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.PutMapping;
@@ -47,8 +48,10 @@ public class TimeseriesAnomalyTaskController {
     }
 
     @GetMapping(produces = MediaType.APPLICATION_JSON_VALUE)
-    public ApiResult<List<AnomalyTaskVO>> listAnomalyTasks() {
-        List<AnomalyTaskVO> data = anomalyTaskService.listAnomalyTasks();
+    public ApiResult<List<AnomalyTaskVO>> listAnomalyTasks(@RequestAttribute("businessProject") String projectId) {
+        var request = new TaskQueryRequest();
+        request.setProjectId(projectId);
+        List<AnomalyTaskVO> data = anomalyTaskService.listAnomalyTasks(request);
         return returnSuccess("anomaly task list query success", data);
     }
 

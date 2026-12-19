@@ -56,7 +56,7 @@ final class AccessModels {
     record Attribute(String categoryId, String dataType, String seriesKind, String unit,
                      long samplingIntervalMs, String graphAttributeName) {
         Attribute {
-            text(categoryId, "categoryId");
+            if (categoryId != null && categoryId.isBlank()) categoryId = null;
             check(List.of("double","int64","bool","string").contains(text(dataType,"dataType")), "Invalid dataType");
             check(List.of("CONTINUOUS","DISCRETE").contains(text(seriesKind,"seriesKind")), "Invalid seriesKind");
             check(unit != null && samplingIntervalMs > 0, "Invalid unit or samplingIntervalMs");

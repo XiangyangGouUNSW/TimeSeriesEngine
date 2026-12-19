@@ -46,7 +46,8 @@ function dt(v) {
 function buildPayload(src, extra) {
   const payload = withCurrentProject({ projectId: src.projectId || undefined })
   if (!payload) return null
-  if (src.taskId) payload.taskId = src.taskId
+  if (!src.taskId || !src.sequenceId) return null
+  payload.taskId = src.taskId
   if (src.sequenceId) payload.sequenceId = src.sequenceId
   const s = dt(src.startTime)
   const e = dt(src.endTime)
@@ -79,7 +80,7 @@ async function queryAnomaly() {
   if (anomaly.eventLevel) extra.eventLevel = anomaly.eventLevel
   const payload = buildPayload(anomaly, extra)
   if (!payload) {
-    toastError('请先选择当前项目，且请求项目必须与当前项目一致')
+    toastError('请选择当前项目、任务和测点')
     return
   }
   await run(api.queryAnomalyResults(payload), true)
@@ -88,18 +89,10 @@ async function queryAnomaly() {
 async function queryForecast() {
   const payload = buildPayload(forecast, {})
   if (!payload) {
-    toastError('请先选择当前项目，且请求项目必须与当前项目一致')
+    toastError('请选择当前项目、任务和测点')
     return
   }
   await run(api.queryForecastResults(payload), true)
-}
-
-async function listAll() {
-  rows.value = []
-  const projectId = projectContext.currentProjectId.value
-  if (!projectId) return
-  if (tab.value === 'anomaly') await run(api.listAnomalyResults(projectId), true)
-  else await run(api.listForecastResults(projectId), true)
 }
 
 watch(
@@ -122,7 +115,6 @@ watch(
       <h2>结果查询</h2>
       <div>
         <button :disabled="loading" @click="loadTypes(RESULTS_REF_TYPES)">刷新下拉选项</button>
-        <button class="primary" style="margin-left: 8px" :disabled="loading" @click="listAll">查询全部</button>
       </div>
     </div>
 
@@ -135,7 +127,7 @@ watch(
       <template v-if="tab === 'anomaly'">
         <h3>异常结果查询 (POST /api/timeseries/anomaly-results/query)</h3>
         <div class="grid">
-          <div class="field"><label>项目ID</label><input v-model="anomaly.projectId" /></div>
+          <div class="field"><label>项目ID</label><input :value="anomaly.projectId" readonly /></div>
           <div class="field">
             <label>任务ID</label>
             <RefInput :field="{ name: 'taskId', placeholder: '按子串匹配选择异常检测任务' }" :options="refOptions.anomalyTask || []" v-model="anomaly.taskId" />
@@ -181,7 +173,7 @@ watch(
       <template v-else>
         <h3>预测结果查询 (POST /api/timeseries/forecast-results/query)</h3>
         <div class="grid">
-          <div class="field"><label>项目ID</label><input v-model="forecast.projectId" /></div>
+          <div class="field"><label>项目ID</label><input :value="forecast.projectId" readonly /></div>
           <div class="field">
             <label>任务ID</label>
             <RefInput :field="{ name: 'taskId', placeholder: '按子串匹配选择预测任务' }" :options="refOptions.forecastTask || []" v-model="forecast.taskId" />

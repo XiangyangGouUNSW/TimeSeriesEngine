@@ -11,6 +11,7 @@ import lombok.Data;
 public class ConstraintGroupVO {
 
     private String projectId;
+    private String productKey;
     private String ruleSetId;
     private String ruleInstanceId;
     private Integer memberCount;

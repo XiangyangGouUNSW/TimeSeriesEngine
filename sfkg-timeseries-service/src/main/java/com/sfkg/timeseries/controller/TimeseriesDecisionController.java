@@ -10,6 +10,7 @@ import com.sfkg.timeseries.vo.DecisionSuggestionVO;
 import com.sfkg.timeseries.vo.DiagnosisResultVO;
 import org.springframework.http.MediaType;
 import org.springframework.web.bind.annotation.GetMapping;
+import org.springframework.web.bind.annotation.RequestAttribute;
 import org.springframework.web.bind.annotation.PatchMapping;
 import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestBody;
@@ -28,8 +29,8 @@ public class TimeseriesDecisionController {
     }
 
     @GetMapping(value = "/diagnosis", produces = MediaType.APPLICATION_JSON_VALUE)
-    public ApiResult<DiagnosisResultVO> getDiagnosisResult(@RequestParam String eventId) {
-        DiagnosisResultVO data = decisionService.getDiagnosisResult(eventId);
+    public ApiResult<DiagnosisResultVO> getDiagnosisResult(@RequestParam String eventId, @RequestAttribute("businessProject") String projectId) {
+        DiagnosisResultVO data = decisionService.getDiagnosisResult(projectId, eventId);
         return returnSuccess("diagnosis query success", data);
     }
 
@@ -40,8 +41,8 @@ public class TimeseriesDecisionController {
     }
 
     @GetMapping(value = "/suggestion", produces = MediaType.APPLICATION_JSON_VALUE)
-    public ApiResult<DecisionSuggestionVO> getDecisionSuggestion(@RequestParam String eventId) {
-        DecisionSuggestionVO data = decisionService.getDecisionSuggestion(eventId);
+    public ApiResult<DecisionSuggestionVO> getDecisionSuggestion(@RequestParam String eventId, @RequestAttribute("businessProject") String projectId) {
+        DecisionSuggestionVO data = decisionService.getDecisionSuggestion(projectId, eventId);
         return returnSuccess("decision suggestion query success", data);
     }
 

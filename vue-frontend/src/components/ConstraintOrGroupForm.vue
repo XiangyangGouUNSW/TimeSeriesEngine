@@ -1,5 +1,5 @@
 <script setup>
-import { ref } from 'vue'
+import { computed, ref, watch } from 'vue'
 import http from '../api/http'
 import { toastError, toastSuccess } from '../composables/toast'
 import { withCurrentProject } from '../stores/project'
@@ -13,13 +13,21 @@ import TermsEditor from './TermsEditor.vue'
 //   约束级别（实例级 / 类别级）由整条规则统一选择；类别会在保存时展开为每台设备一条实例级约束。
 const props = defineProps({
   instanceOptions: { type: Array, default: () => [] },
-  categoryOptions: { type: Array, default: () => [] },
+  products: { type: Array, default: () => [] },
 })
 const emit = defineEmits(['created'])
 
 const ruleSetId = ref('')
 const mappingLevel = ref('sequence') // sequence=实例级 | category=类别级（整条规则共享）
 const members = ref([])
+const productKey = ref('')
+const attributes = computed(() => props.products.find(p => p.key === productKey.value)?.attributes || [])
+watch([mappingLevel, productKey], () => {
+  for (const m of members.value) for (const t of m.terms) {
+    t.mappingId = ''
+    delete t.sequenceId
+  }
+})
 const submitting = ref(false)
 
 function newMember() {
@@ -143,6 +151,10 @@ async function submit() {
     constraints.push(c)
   }
   const payload = { ruleSetId: rsid, constraints }
+  if (mappingLevel.value === 'category') {
+    if (!productKey.value) return toastError('请选择设备类别')
+    payload.productKey = productKey.value
+  }
   const scoped = withCurrentProject(payload)
   if (scoped === null) {
     toastError('请先选择当前项目，且请求项目必须与当前项目一致')
@@ -181,7 +193,7 @@ async function submit() {
     <h3>具名多规则批量创建</h3>
     <p class="or-batch-hint">
       同一 <code>ruleSetId</code> 为一组规则；成员标题行的 OR 组：留空 = AND 子句，同值 = 组内 OR。
-      类别级会在保存时展开为每台设备一条实例级约束。
+      设备类别级规则在同一设备的所需测点齐全后生效。
     </p>
     <div class="or-batch-head">
       <div class="field">
@@ -192,9 +204,14 @@ async function submit() {
         <label>约束级别</label>
         <select v-model="mappingLevel">
           <option value="sequence">实例级</option>
-          <option value="category">类别级</option>
+          <option value="category">设备类别级</option>
         </select>
       </div>
+      <label v-if="mappingLevel==='category'" class="field">设备类别
+        <select v-model="productKey"><option value="">选择超级表</option>
+          <option v-for="p in products" :key="p.key" :value="p.key">{{ p.name }} ({{ p.key }})</option>
+        </select>
+      </label>
       <button type="button" class="primary" :disabled="submitting" @click="submit">提交具名规则 (POST /constraints/batch)</button>
     </div>
 
@@ -255,7 +272,7 @@ async function submit() {
       <TermsEditor
         :model-value="m.terms || []"
         :options="instanceOptions"
-        :category-options="categoryOptions"
+        :category-options="attributes"
         :level="mappingLevel"
         @update:model-value="(v) => setMemberTerms(i, v)"
       />

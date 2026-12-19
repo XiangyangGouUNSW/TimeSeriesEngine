@@ -1,5 +1,4 @@
 <script setup>
-import { ref } from 'vue'
 import RefInput from './RefInput.vue'
 import TermsEditor from './TermsEditor.vue'
 
@@ -7,12 +6,11 @@ const props = defineProps({
   field: { type: Object, required: true },
   modelValue: { type: [String, Number, Boolean, Array, Object], default: '' },
   options: { type: Array, default: () => [] },
+  productKey: { type: String, default: '' },
   categoryOptions: { type: Array, default: () => [] },
 })
 const emit = defineEmits(['update:modelValue'])
 
-// terms 的映射目标级别（实例级 / 类别级），由当前表单统一控制
-const termLevel = ref('sequence')
 
 const jsonPlaceholder = 'JSON 对象，例如 {"a": 1}'
 
@@ -48,17 +46,11 @@ function onInput(e) {
     />
 
     <div v-else-if="field.type === 'terms'">
-      <div class="terms-level-inline" style="display: flex; gap: 8px; align-items: center; margin-bottom: 8px">
-        <span style="color: #9aa5b1; font-size: 12px">约束级别</span>
-        <select v-model="termLevel" style="width: auto">
-          <option value="sequence">实例级</option>
-          <option value="category">类别级</option>
-        </select>
-      </div>
+      <p>{{ productKey ? '设备类别级 · ' + productKey : '实例级' }}</p>
       <TermsEditor
         :options="options"
         :category-options="categoryOptions"
-        :level="termLevel"
+        :level="productKey ? 'category' : 'sequence'"
         :model-value="modelValue"
         @update:model-value="(v) => $emit('update:modelValue', v)"
       />

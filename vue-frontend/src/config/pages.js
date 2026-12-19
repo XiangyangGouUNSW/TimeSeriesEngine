@@ -54,11 +54,11 @@ export const pages = {
     base: '/api/timeseries/instances',
     idField: 'sequenceId',
     fields: [
-      { name: 'projectId', label: '项目ID', type: 'text', placeholder: '留空 = 默认项目' },
+      { name: 'projectId', label: '项目ID', type: 'text', readonly: true },
       { name: 'sequenceId', label: '序列ID', type: 'text', hint: '创建时留空则由后端自动生成' },
       { name: 'instanceName', label: '实例名称', type: 'text', required: true },
       { name: 'externalSequenceId', label: '外部序列ID', type: 'text' },
-      { name: 'categoryId', label: '类别ID', type: 'ref', refType: 'category', required: true, hint: '从已有类别中选择，按子串匹配过滤' },
+      { name: 'categoryId', label: '类别ID', type: 'ref', refType: 'category', hint: '可选，兼容已有时序类别' },
       { name: 'deviceInstanceId', label: '设备实例ID', type: 'text' },
       { name: 'deviceName', label: '图谱设备名称', type: 'text', hint: '图谱内已存在的设备名（如 ETT_transformer_1）；与图谱ID、属性名需同时填写' },
       { name: 'attributeName', label: '图谱属性名', type: 'text', hint: '设备上的业务属性名（如 OT）；图谱绑定需三项齐全' },
@@ -99,7 +99,7 @@ export const pages = {
     base: '/api/timeseries/semantic/categories',
     idField: 'categoryId',
     fields: [
-      { name: 'projectId', label: '项目ID', type: 'text', placeholder: '留空 = 默认项目' },
+      { name: 'projectId', label: '项目ID', type: 'text', readonly: true },
       { name: 'categoryId', label: '类别ID', type: 'text', hint: '创建时留空则自动生成' },
       { name: 'categoryName', label: '类别名称', type: 'text', required: true },
       { name: 'dataType', label: '数据类型', type: 'select', options: DATA_TYPE, required: true },
@@ -139,6 +139,7 @@ export const pages = {
     editOnly: true,
     fields: [
       { name: 'projectId', label: '项目ID', type: 'text', readonly: true },
+      { name: 'productKey', label: '设备类别（实例级为空）', type:'text', readonly:true },
       { name: 'constraintId', label: '约束ID', type: 'text', readonly: true, hint: '主键，编辑时不可修改' },
       { name: 'constraintName', label: '约束名称', type: 'text', required: true },
       {
@@ -154,11 +155,10 @@ export const pages = {
         label: '约束项 terms',
         type: 'terms',
         refType: 'instance',
-        categoryRefType: 'category',
         required: true,
         default: [],
         full: true,
-        hint: '逐项配置变量名、映射目标（实例或类别）、系数、采样偏移；变量映射自动生成',
+        hint: '逐项配置变量名、映射目标（实例或设备属性）、系数、采样偏移；变量映射自动生成',
       },
       { name: 'lowerBound', label: '下界', type: 'number', unit: '与序列数值同单位', hint: '留空表示无下界' },
       { name: 'upperBound', label: '上界', type: 'number', unit: '与序列数值同单位', hint: '留空表示无上界' },
@@ -189,6 +189,7 @@ export const pages = {
     ],
     queryFields: [
       { name: 'projectId', label: '项目ID', type: 'text' },
+      { name: 'productKey', label: '设备类别（产品键）', type:'text' },
       { name: 'ruleSetId', label: '约束组ID（ruleSetId）', type: 'text' },
       { name: 'ruleInstanceId', label: '规则实例（ruleInstanceId）', type: 'text' },
       { name: 'constraintId', label: '约束ID', type: 'ref', refType: 'constraint' },
@@ -242,7 +243,7 @@ export const pages = {
     base: '/api/timeseries/semantic/relations',
     idField: 'relationId',
     fields: [
-      { name: 'projectId', label: '项目ID', type: 'text', placeholder: '留空 = 默认项目' },
+      { name: 'projectId', label: '项目ID', type: 'text', readonly: true },
       { name: 'relationId', label: '关系ID', type: 'text', hint: '创建时留空则自动生成' },
       { name: 'relationName', label: '关系名称', type: 'text', required: true },
       { name: 'sourceSequences', label: '源序列ID', type: 'refs', refType: 'instance', required: true, full: true, hint: '从已有实例中选择，按子串匹配过滤，回车添加，可多选' },
@@ -285,7 +286,7 @@ export const pages = {
     base: '/api/timeseries/anomaly-tasks',
     idField: 'taskId',
     fields: [
-      { name: 'projectId', label: '项目ID', type: 'text', placeholder: '留空 = 默认项目' },
+      { name: 'projectId', label: '项目ID', type: 'text', readonly: true },
       { name: 'taskId', label: '任务ID', type: 'text', hint: '创建时留空则自动生成' },
       { name: 'taskName', label: '任务名称', type: 'text', required: true },
       { name: 'sequenceIds', label: '检测序列ID', type: 'refs', refType: 'instance', required: true, full: true, hint: '从已有实例中选择，可多选' },
@@ -328,7 +329,7 @@ export const pages = {
     base: '/api/timeseries/forecast-tasks',
     idField: 'taskId',
     fields: [
-      { name: 'projectId', label: '项目ID', type: 'text', placeholder: '留空 = 默认项目' },
+      { name: 'projectId', label: '项目ID', type: 'text', readonly: true },
       { name: 'taskId', label: '任务ID', type: 'text', hint: '创建时留空则自动生成' },
       { name: 'taskName', label: '任务名称', type: 'text', required: true },
       { name: 'forecastObjects', label: '预测对象', type: 'refs', refType: 'instance', required: true, full: true, hint: '从已有实例中选择，可多选' },
@@ -375,7 +376,7 @@ export const pages = {
     base: '/api/timeseries/events',
     idField: 'eventId',
     fields: [
-      { name: 'projectId', label: '项目ID', type: 'text', placeholder: '留空 = 默认项目' },
+      { name: 'projectId', label: '项目ID', type: 'text', readonly: true },
       { name: 'eventId', label: '事件ID', type: 'text', hint: '创建时留空则自动生成' },
       { name: 'eventName', label: '事件名称', type: 'text', required: true },
       { name: 'eventType', label: '事件类型', type: 'select', options: EVENT_TYPES, required: true },
@@ -403,7 +404,7 @@ export const pages = {
       { name: 'startTime', label: '开始时间', type: 'datetime' },
       { name: 'endTime', label: '结束时间', type: 'datetime' },
     ],
-    detailGet: (row) => `/api/timeseries/events/${encodeURIComponent(row.eventId)}?projectId=${encodeURIComponent(row.projectId || '')}`,
+    detailGet: (row) => `/api/timeseries/events/${encodeURIComponent(row.eventId)}`,
     // 事件列表优先按事件来源分组：CONSTRAINT_CHECK / ANOMALY_SOURCE_MODEL_ANOMALY_DETECTION / ANOMALY_SOURCE_FORECAST
     groupBy: eventGroupKey,
     groupOrder: EVENT_SOURCE_ORDER,

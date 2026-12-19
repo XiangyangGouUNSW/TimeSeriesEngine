@@ -1,4 +1,5 @@
 import axios from 'axios'
+import { currentProjectId } from '../stores/selectedProject'
 import { beginConfigurationRequest, endConfigurationRequest } from '../stores/configurationRequest'
 
 // 所有请求走相对路径，开发模式由 vite proxy 转发到 Java 后端（:8080）
@@ -22,6 +23,19 @@ export function setCsrfToken(token) {
 }
 
 http.interceptors.request.use((config) => {
+  const path = config.url?.split('?')[0]
+  if (path?.startsWith('/api/timeseries/') && path !== '/api/timeseries/projects'
+      && !path.startsWith('/api/timeseries/cache/')) {
+    const projectId = currentProjectId.value
+    if (!projectId) throw new Error('请先选择项目')
+    if ([config.params?.projectId, config.data?.projectId].some(id => id && id !== projectId)) {
+      throw new Error('请求项目与当前项目不一致，请重新选择')
+    }
+    config.params = { ...config.params, projectId }
+    if (config.data && typeof config.data === 'object' && !Array.isArray(config.data)) {
+      config.data = { ...config.data, projectId }
+    }
+  }
   beginConfigurationRequest(config)
   config.withCredentials = true
   if (csrfToken) {

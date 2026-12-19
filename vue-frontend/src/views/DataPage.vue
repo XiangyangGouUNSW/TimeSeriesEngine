@@ -353,7 +353,7 @@ watch(
       <div class="grid">
         <div class="field">
           <label>项目ID</label>
-          <input v-model="ingest.projectId" placeholder="留空 = 默认项目" />
+          <input :value="ingest.projectId" readonly />
           <small>数据归属项目，留空 = 当前项目</small>
         </div>
         <div class="field full">
@@ -390,7 +390,7 @@ watch(
     <div class="card">
       <h3>历史数据查询 (POST /api/timeseries/data/history/query)</h3>
       <div class="grid">
-        <div class="field"><label>项目ID</label><input v-model="history.projectId" /></div>
+        <div class="field"><label>项目ID</label><input :value="history.projectId" readonly /></div>
         <div class="field">
           <label>序列ID（单个）</label>
           <RefInput :field="seqSingleField" :options="refOptions.instance || []" v-model="history.sequenceId" />
@@ -411,7 +411,7 @@ watch(
     <div class="card">
       <h3>历史数据概览 (POST /api/timeseries/data/history/overview)</h3>
       <div class="grid">
-        <div class="field"><label>项目ID</label><input v-model="overview.projectId" /></div>
+        <div class="field"><label>项目ID</label><input :value="overview.projectId" readonly /></div>
         <div class="field full">
           <label>序列ID（可多选）</label>
           <RefInput :field="seqMultiField" :options="refOptions.instance || []" multiple v-model="overview.sequenceIds" />
@@ -427,7 +427,7 @@ watch(
     <div class="card">
       <h3>窗口数据查询 (POST /api/timeseries/data/window/query)</h3>
       <div class="grid">
-        <div class="field"><label>项目ID</label><input v-model="windowQ.projectId" /></div>
+        <div class="field"><label>项目ID</label><input :value="windowQ.projectId" readonly /></div>
         <div class="field full">
           <label>序列ID（可多选）</label>
           <RefInput :field="seqMultiField" :options="refOptions.instance || []" multiple v-model="windowQ.sequenceIds" />

@@ -185,7 +185,7 @@ async function submitRaw() {
 
       <template v-if="mode === 'linear'">
         <div class="grid">
-          <div class="field"><label>项目ID</label><input v-model="linear.projectId" placeholder="留空 = 默认项目" /></div>
+          <div class="field"><label>项目ID</label><input :value="linear.projectId" readonly /></div>
           <div class="field"><label>派生序列ID *</label><input v-model="linear.derivedSequenceId" placeholder="如 ETTh1_HUFL_d" /></div>
           <div class="field">
             <label>启用</label>
@@ -222,7 +222,7 @@ async function submitRaw() {
 
       <template v-else-if="mode === 'expression'">
         <div class="grid">
-          <div class="field"><label>项目ID</label><input v-model="expr.projectId" placeholder="留空 = 默认项目" /></div>
+          <div class="field"><label>项目ID</label><input :value="expr.projectId" readonly /></div>
           <div class="field"><label>派生序列ID *</label><input v-model="expr.derivedSequenceId" /></div>
           <div class="field">
             <label>启用</label>

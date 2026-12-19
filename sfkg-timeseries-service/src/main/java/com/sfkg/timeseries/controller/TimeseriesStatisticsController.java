@@ -9,10 +9,10 @@ import com.sfkg.timeseries.service.TimeseriesStatisticsService;
 import java.util.List;
 import org.springframework.http.MediaType;
 import org.springframework.web.bind.annotation.GetMapping;
+import org.springframework.web.bind.annotation.RequestAttribute;
 import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestMapping;
-import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
 
 @RestController
@@ -33,10 +33,8 @@ public class TimeseriesStatisticsController {
 
     @GetMapping(produces = MediaType.APPLICATION_JSON_VALUE)
     public ApiResult<List<TimeseriesStatisticsResult>> list(
-            @RequestParam(required = false) String projectId) {
-        List<TimeseriesStatisticsResult> data = projectId == null || projectId.isBlank()
-                ? statisticsService.listResults()
-                : statisticsService.listResults(projectId);
+            @RequestAttribute("businessProject") String projectId) {
+        List<TimeseriesStatisticsResult> data = statisticsService.listResults(projectId);
         return returnSuccess("statistics list success", data);
     }
 }

@@ -33,6 +33,7 @@ public final class RuleInstanceMatcher {
             return tokens;
         }
         addToken(tokens, constraint.getRuleInstanceId());
+        if (constraint.getProductKey() != null) return tokens;
         Map<String, String> mapping = constraint.getVariableMapping();
         if (cache == null || mapping == null || mapping.isEmpty()) {
             return tokens;

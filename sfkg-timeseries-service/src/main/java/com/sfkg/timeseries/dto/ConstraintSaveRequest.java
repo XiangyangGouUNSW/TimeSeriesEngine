@@ -9,6 +9,7 @@ import lombok.Data;
 @JsonIgnoreProperties(ignoreUnknown = true)
 public class ConstraintSaveRequest {
     private String projectId;
+    private String productKey;
 
     private String constraintId;
     private String constraintName;

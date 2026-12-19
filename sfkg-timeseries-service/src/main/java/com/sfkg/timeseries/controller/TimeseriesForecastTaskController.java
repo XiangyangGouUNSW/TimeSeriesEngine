@@ -11,6 +11,7 @@ import com.sfkg.timeseries.vo.ForecastTaskVO;
 import java.util.List;
 import org.springframework.http.MediaType;
 import org.springframework.web.bind.annotation.GetMapping;
+import org.springframework.web.bind.annotation.RequestAttribute;
 import org.springframework.web.bind.annotation.PatchMapping;
 import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.PutMapping;
@@ -47,8 +48,10 @@ public class TimeseriesForecastTaskController {
     }
 
     @GetMapping(produces = MediaType.APPLICATION_JSON_VALUE)
-    public ApiResult<List<ForecastTaskVO>> listForecastTasks() {
-        List<ForecastTaskVO> data = forecastTaskService.listForecastTasks();
+    public ApiResult<List<ForecastTaskVO>> listForecastTasks(@RequestAttribute("businessProject") String projectId) {
+        var request = new TaskQueryRequest();
+        request.setProjectId(projectId);
+        List<ForecastTaskVO> data = forecastTaskService.listForecastTasks(request);
         return returnSuccess("forecast task list query success", data);
     }
 

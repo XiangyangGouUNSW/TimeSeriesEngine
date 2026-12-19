@@ -106,7 +106,7 @@ watch(
     <div class="card">
       <h3>计算统计 (POST /api/timeseries/statistics/compute)</h3>
       <div class="grid">
-        <div class="field"><label>项目ID</label><input v-model="form.projectId" placeholder="留空 = 默认项目" /></div>
+        <div class="field"><label>项目ID</label><input :value="form.projectId" readonly /></div>
         <div class="field full">
           <label>序列ID（需与依赖序列同设备以触发相关性展开）</label>
           <RefInput :field="seqField" :options="refOptions.instance || []" multiple v-model="form.sequenceIds" />

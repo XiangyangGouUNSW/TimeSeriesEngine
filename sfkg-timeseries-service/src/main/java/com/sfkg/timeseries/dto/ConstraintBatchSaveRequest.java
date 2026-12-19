@@ -10,6 +10,7 @@ import lombok.Data;
 public class ConstraintBatchSaveRequest {
 
     private String projectId;
+    private String productKey;
 
     private String ruleSetId;
 

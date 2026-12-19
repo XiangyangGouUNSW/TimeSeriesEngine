@@ -10,6 +10,7 @@ import com.sfkg.timeseries.vo.InstanceConfigVO;
 import java.util.List;
 import org.springframework.http.MediaType;
 import org.springframework.web.bind.annotation.GetMapping;
+import org.springframework.web.bind.annotation.RequestAttribute;
 import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.PutMapping;
 import org.springframework.web.bind.annotation.RequestBody;
@@ -39,8 +40,10 @@ public class TimeseriesInstanceController {
     }
 
     @GetMapping(produces = MediaType.APPLICATION_JSON_VALUE)
-    public ApiResult<List<InstanceConfigVO>> queryInstanceConfigs() {
-        List<InstanceConfigVO> data = instanceService.queryInstanceConfigs(null);
+    public ApiResult<List<InstanceConfigVO>> queryInstanceConfigs(@RequestAttribute("businessProject") String projectId) {
+        var request = new InstanceConfigQueryRequest();
+        request.setProjectId(projectId);
+        List<InstanceConfigVO> data = instanceService.queryInstanceConfigs(request);
         return returnSuccess("timeseries instance query success", data);
     }
 

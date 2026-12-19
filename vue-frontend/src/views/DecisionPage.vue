@@ -98,7 +98,7 @@ async function doFeedback() {
     <div class="card">
       <h3>事件诊断 (POST /api/timeseries/decision/diagnosis)</h3>
       <div class="grid">
-        <div class="field"><label>项目ID</label><input v-model="diagnosis.projectId" placeholder="留空 = 默认项目" /></div>
+        <div class="field"><label>项目ID</label><input :value="diagnosis.projectId" readonly /></div>
         <div class="field">
           <label>事件ID *</label>
           <RefInput :field="eventField" :options="refOptions.event || []" v-model="diagnosis.eventId" />
@@ -112,7 +112,7 @@ async function doFeedback() {
     <div class="card">
       <h3>处置建议 (POST /api/timeseries/decision/suggestion)</h3>
       <div class="grid">
-        <div class="field"><label>项目ID</label><input v-model="suggestion.projectId" placeholder="留空 = 默认项目" /></div>
+        <div class="field"><label>项目ID</label><input :value="suggestion.projectId" readonly /></div>
         <div class="field">
           <label>事件ID *</label>
           <RefInput :field="eventField" :options="refOptions.event || []" v-model="suggestion.eventId" />
@@ -126,7 +126,7 @@ async function doFeedback() {
     <div class="card">
       <h3>处置反馈 (PATCH /api/timeseries/decision/feedback)</h3>
       <div class="grid">
-        <div class="field"><label>项目ID</label><input v-model="feedback.projectId" placeholder="留空 = 默认项目" /></div>
+        <div class="field"><label>项目ID</label><input :value="feedback.projectId" readonly /></div>
         <div class="field">
           <label>事件ID *</label>
           <RefInput :field="eventField" :options="refOptions.event || []" v-model="feedback.eventId" />

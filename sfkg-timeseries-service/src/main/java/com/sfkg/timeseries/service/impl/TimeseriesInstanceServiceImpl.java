@@ -34,6 +34,10 @@ import com.sfkg.timeseries.vo.InstanceConfigVO;
 
 @Service
 public class TimeseriesInstanceServiceImpl implements TimeseriesInstanceService {
+    @org.springframework.beans.factory.annotation.Autowired
+    private com.sfkg.timeseries.access.DeviceConstraintBindings products;
+    @org.springframework.beans.factory.annotation.Autowired
+    private org.springframework.beans.factory.ObjectProvider<TimeseriesSemanticServiceImpl> semantic;
 
     private static final Logger LOG = LoggerFactory.getLogger(TimeseriesInstanceServiceImpl.class);
     private static final Set<String> VALID_DATA_TYPES = Set.of("double", "int64", "bool", "string");
@@ -102,9 +106,7 @@ public class TimeseriesInstanceServiceImpl implements TimeseriesInstanceService 
         if (request.getInstanceName() == null || request.getInstanceName().isBlank()) {
             throw new BusinessException("instanceName must not be empty");
         }
-        if (request.getCategoryId() == null || request.getCategoryId().isBlank()) {
-            throw new BusinessException("categoryId must not be empty");
-        }
+        if (request.getCategoryId() != null && request.getCategoryId().isBlank()) request.setCategoryId(null);
         if (request.getDataType() == null || request.getDataType().isBlank()) {
             throw new BusinessException("dataType must not be empty");
         }
@@ -112,14 +114,16 @@ public class TimeseriesInstanceServiceImpl implements TimeseriesInstanceService 
             throw new BusinessException("unsupported dataType: " + request.getDataType()
                     + " (expected double/int64/bool/string)");
         }
-        validateCategory(request.getProjectId(), request.getCategoryId());
-        TimeseriesCategory category = memoryCache.getCategory(request.getProjectId(), request.getCategoryId())
-                .orElseThrow(() -> new BusinessException("category not found: " + request.getCategoryId()));
-        if (!"CONFIRMED".equalsIgnoreCase(category.getConfirmStatus())) {
-            throw new BusinessException("instance category must be CONFIRMED: " + request.getCategoryId());
-        }
-        if (!request.getDataType().trim().equalsIgnoreCase(category.getDataType())) {
-            throw new BusinessException("instance dataType must match category dataType: " + request.getCategoryId());
+        if (request.getCategoryId() != null) {
+            validateCategory(request.getProjectId(), request.getCategoryId());
+            TimeseriesCategory category = memoryCache.getCategory(request.getProjectId(), request.getCategoryId())
+                    .orElseThrow(() -> new BusinessException("category not found: " + request.getCategoryId()));
+            if (!"CONFIRMED".equalsIgnoreCase(category.getConfirmStatus())) {
+                throw new BusinessException("instance category must be CONFIRMED: " + request.getCategoryId());
+            }
+            if (!request.getDataType().trim().equalsIgnoreCase(category.getDataType())) {
+                throw new BusinessException("instance dataType must match category dataType: " + request.getCategoryId());
+            }
         }
         validateOptionalEnum("seriesKind", request.getSeriesKind(), VALID_SERIES_KINDS);
         validateOptionalEnum("accessStatus", request.getAccessStatus(), VALID_ACCESS_STATUSES);
@@ -154,6 +158,7 @@ public class TimeseriesInstanceServiceImpl implements TimeseriesInstanceService 
             return e;
         });
 
+        java.util.List<TimeseriesConstraint> inherited = java.util.List.of();
         boolean graphBindingPending = false;
         try {
             // 图谱远端调用改为异步：这里只做本地校验和字段规范化，不访问 GraphAPI。
@@ -177,9 +182,20 @@ public class TimeseriesInstanceServiceImpl implements TimeseriesInstanceService 
                 cacheManager.ensureTableLoaded(CachedTable.CONSTRAINT);
                 for (TimeseriesConstraint c : memoryCache.listConstraints().stream()
                         .filter(c -> Objects.equals(entity.getProjectId(), c.getProjectId())).toList()) {
-                    if (c.getVariableMapping() != null && c.getVariableMapping().containsValue(entity.getCategoryId())) {
+                    if (c.getProductKey() == null && c.getVariableMapping() != null && c.getVariableMapping().containsValue(entity.getCategoryId())) {
                         DownstreamSyncValidator.requireSuccess("Core", coreGrpcClient.syncConstraintConfig(c));
                     }
+                }
+            }
+            if (products != null && entity.getDeviceInstanceId() != null) {
+                cacheManager.ensureTableLoaded(CachedTable.CONSTRAINT);
+                var templates = memoryCache.listConstraints(entity.getProjectId()).stream()
+                        .filter(c -> c.getProductKey() != null).toList();
+                if (!templates.isEmpty()) {
+                    String product = products.product(entity.getProjectId(),entity.getDeviceInstanceId());
+                    inherited = templates.stream().filter(c -> c.getProductKey().equals(product)).toList();
+                    if (!inherited.isEmpty())
+                        DownstreamSyncValidator.requireSuccess("Core",coreGrpcClient.syncConstraintConfigs(inherited));
                 }
             }
         } catch (RuntimeException exception) {
@@ -194,6 +210,7 @@ public class TimeseriesInstanceServiceImpl implements TimeseriesInstanceService 
         }
 
         // 实例已保存成功后再入队，失败时由后台调度重试，不阻塞前端请求。
+        if (!inherited.isEmpty()) semantic.getObject().refreshProductTasks(entity.getProjectId(),inherited);
         if (graphBindingPending && graphSync != null) {
             try {
                 graphSync.enqueuePreparedBinding(entity);

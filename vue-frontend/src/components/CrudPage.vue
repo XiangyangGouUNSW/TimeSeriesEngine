@@ -147,6 +147,16 @@ const REF_SOURCES = {
   task: { loader: null, idKey: 'taskId', labelKey: 'taskName' }, // 异常+预测任务合并
 }
 const refOptions = reactive({})
+const products = ref([])
+if (props.config.batchNamed) {
+  http.get('/api/timeseries/super-tables').then(r => {
+    products.value = r.data.map(t => ({
+      key: t.id, name: t.name,
+      attributes: Object.entries(t.attributes).filter(([,a]) => ['double','int64'].includes(a.dataType))
+        .map(([key,a]) => ({ value:key, label:key + (a.unit ? ' (' + a.unit + ')' : '') })),
+    }))
+  }).catch(e => toastError(e.message))
+}
 const deviceFilter = ref('')
 const taskDevices = computed(() => {
   if (!['/api/timeseries/forecast-tasks', '/api/timeseries/anomaly-tasks'].includes(base.value)) return []
@@ -613,7 +623,7 @@ async function onBatchCreated() {
       <ConstraintOrGroupForm
         v-if="config.batchNamed"
         :instance-options="refOptions.instance || []"
-        :category-options="refOptions.category || []"
+        :products="products"
         @created="onBatchCreated"
       />
 
@@ -631,7 +641,8 @@ async function onBatchCreated() {
             :key="f.name"
             :field="f"
             :options="fieldOptions(f)"
-            :category-options="f.categoryRefType ? refOptions[f.categoryRefType] || [] : []"
+            :product-key="form.productKey || ''"
+            :category-options="products.find(p => p.key === form.productKey)?.attributes || []"
             v-model="form[f.name]"
           />
         </div>
@@ -649,7 +660,7 @@ async function onBatchCreated() {
         <div class="grid">
           <div class="field">
             <label>projectId</label>
-            <input v-model="statusForm.projectId" placeholder="留空 = 默认项目" />
+            <input :value="statusForm.projectId" readonly />
           </div>
           <div class="field">
             <label>{{ config.statusUpdate.idField }}</label>

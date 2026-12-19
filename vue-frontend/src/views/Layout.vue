@@ -57,8 +57,8 @@ async function logout() {
     </aside>
     <main class="content">
       <ProjectBar />
-      <p v-if="route.meta.access && !projectContext.currentProjectId.value">请选择项目</p>
-      <router-view v-else :key="route.meta.access ? route.path + ':' + projectContext.currentProjectId.value : route.path" />
+      <p v-if="!projectContext.currentProjectId.value">请选择项目</p>
+      <router-view v-else :key="route.path + ':' + projectContext.currentProjectId.value" />
     </main>
   </div>
 </template>

@@ -159,7 +159,7 @@ class AccessCatalog {
         } else if (value instanceof Table table && old != null) {
             if (referenced(project,id)) decode(old,Table.class).attributes().forEach((k,a) -> {
                 var b = table.attributes().get(k);
-                conflict(b != null && a.categoryId().equals(b.categoryId()) && a.dataType().equals(b.dataType())
+                conflict(b != null && Objects.equals(a.categoryId(),b.categoryId()) && a.dataType().equals(b.dataType())
                         && a.seriesKind().equals(b.seriesKind()),"Existing sequence definitions are in use");
             });
             for (var d : rows(project,DEVICE)) if (id.equals(d.path("productKey").asText()))

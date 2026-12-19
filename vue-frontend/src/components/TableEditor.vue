@@ -44,15 +44,15 @@ function submit() {
         <label>本体对象 ID<input v-model.trim="form.ontologyObjectId" /></label>
       </div>
       <h4>测点 · {{ attrs.length }}</h4>
-      <p v-if="!categories.length" class="err">暂无已确认类别，请先在语义类别中配置。</p>
+
       <div v-for="(a,i) in attrs" :key="i" class="row-edit">
         <label>属性键<input v-model.trim="a.key" required /></label>
-        <label>测点类别<select v-model="a.categoryId" required @change="categoryChanged(a)">
-          <option value="" disabled>选择类别</option>
+        <label>旧时序类别（可选）<select v-model="a.categoryId" @change="categoryChanged(a)">
+          <option value="">不关联</option>
           <option v-if="a.categoryId && !categories.some(c=>c.categoryId===a.categoryId)" :value="a.categoryId">{{ a.categoryId }}</option>
           <option v-for="c in categories" :key="c.categoryId" :value="c.categoryId">{{ c.categoryName }} ({{ c.categoryId }})</option>
         </select></label>
-        <label>数据类型<input :value="a.dataType" readonly /></label>
+        <label>数据类型<select v-model="a.dataType" :disabled="!!a.categoryId"><option v-for="t in types" :key="t">{{ t }}</option></select></label>
         <label>序列类型<select v-model="a.seriesKind"><option value="CONTINUOUS">连续</option><option value="DISCRETE">离散</option></select></label>
         <label>单位<input v-model="a.unit" /></label>
         <label>采样间隔（毫秒）<input type="number" min="1" v-model.number="a.samplingIntervalMs" required /></label>

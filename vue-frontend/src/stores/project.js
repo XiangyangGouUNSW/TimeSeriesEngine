@@ -1,11 +1,11 @@
 import { ref } from 'vue'
 import { api } from '../api/timeseries'
 
-const STORAGE_KEY = 'timeseries.currentProjectId'
+import { currentProjectId, STORAGE_KEY } from './selectedProject'
 
 export const projectContext = {
   projects: ref([]),
-  currentProjectId: ref(localStorage.getItem(STORAGE_KEY) || ''),
+  currentProjectId,
   loading: ref(false),
 }
 

@@ -10,6 +10,7 @@ import com.sfkg.timeseries.vo.HistoryDataVO;
 import java.util.Map;
 import org.springframework.http.MediaType;
 import org.springframework.web.bind.annotation.GetMapping;
+import org.springframework.web.bind.annotation.RequestAttribute;
 import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestMapping;
@@ -26,8 +27,9 @@ public class TimeseriesDataController {
     }
 
     @GetMapping(value = "/history", produces = MediaType.APPLICATION_JSON_VALUE)
-    public ApiResult<HistoryDataVO> queryHistoryData() {
-        HistoryDataVO data = dataService.queryHistoryData(null);
+    public ApiResult<HistoryDataVO> queryHistoryData(@RequestAttribute("businessProject") String projectId, HistoryDataQueryRequest request) {
+        request.setProjectId(projectId);
+        HistoryDataVO data = dataService.queryHistoryData(request);
         return returnSuccess("history data query success", data);
     }
 

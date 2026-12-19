@@ -11,6 +11,7 @@ import lombok.Data;
 public class TimeseriesConstraint {
 
     private String projectId;
+    private String productKey;
     private String constraintId;
     private String constraintName;
     private Map<String, String> variableMapping;

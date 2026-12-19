@@ -224,9 +224,6 @@ public class TimeseriesAnomalyTaskServiceImpl implements TimeseriesAnomalyTaskSe
             if (instance == null) {
                 throw new BusinessException("sequence not found: " + sequenceId);
             }
-            if (instance.getCategoryId() == null) {
-                throw new BusinessException("sequence has no category: " + sequenceId);
-            }
         }
         if (request.getConstraintIds() != null && !request.getConstraintIds().isEmpty()) {
             requireUniqueIdentifiers(request.getConstraintIds(), "constraintIds");

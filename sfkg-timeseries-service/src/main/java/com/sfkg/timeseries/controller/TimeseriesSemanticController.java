@@ -21,6 +21,7 @@ import com.sfkg.timeseries.vo.RelationVO;
 import java.util.List;
 import org.springframework.http.MediaType;
 import org.springframework.web.bind.annotation.GetMapping;
+import org.springframework.web.bind.annotation.RequestAttribute;
 import org.springframework.web.bind.annotation.PatchMapping;
 import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.PutMapping;
@@ -39,8 +40,10 @@ public class TimeseriesSemanticController {
     }
 
     @GetMapping(value = "/categories", produces = MediaType.APPLICATION_JSON_VALUE)
-    public ApiResult<List<CategoryVO>> listCategories() {
-        List<CategoryVO> data = semanticService.listCategories(null);
+    public ApiResult<List<CategoryVO>> listCategories(@RequestAttribute("businessProject") String projectId) {
+        var request = new CategoryQueryRequest();
+        request.setProjectId(projectId);
+        List<CategoryVO> data = semanticService.listCategories(request);
         return returnSuccess("semantic category query success", data);
     }
 
@@ -69,8 +72,10 @@ public class TimeseriesSemanticController {
     }
 
     @GetMapping(value = "/constraints", produces = MediaType.APPLICATION_JSON_VALUE)
-    public ApiResult<List<ConstraintVO>> listConstraints() {
-        List<ConstraintVO> data = semanticService.listConstraints(null);
+    public ApiResult<List<ConstraintVO>> listConstraints(@RequestAttribute("businessProject") String projectId) {
+        var request = new ConstraintQueryRequest();
+        request.setProjectId(projectId);
+        List<ConstraintVO> data = semanticService.listConstraints(request);
         return returnSuccess("semantic constraint query success", data);
     }
 
@@ -111,8 +116,10 @@ public class TimeseriesSemanticController {
     }
 
     @GetMapping(value = "/relations", produces = MediaType.APPLICATION_JSON_VALUE)
-    public ApiResult<List<RelationVO>> listRelations() {
-        List<RelationVO> data = semanticService.listRelations(null);
+    public ApiResult<List<RelationVO>> listRelations(@RequestAttribute("businessProject") String projectId) {
+        var request = new RelationQueryRequest();
+        request.setProjectId(projectId);
+        List<RelationVO> data = semanticService.listRelations(request);
         return returnSuccess("semantic relation query success", data);
     }
 

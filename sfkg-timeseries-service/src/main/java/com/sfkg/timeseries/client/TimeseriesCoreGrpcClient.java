@@ -196,6 +196,7 @@ public class TimeseriesCoreGrpcClient {
         boolean enabled = isEnabled(constraint.getEffectiveStatus());
         List<RuntimeConstraintConfig> items = buildRuntimeConstraintConfigs(constraint, enabled);
 
+        if (items.isEmpty() && constraint.getProductKey() != null) return SyncResult.success();
         SyncConstraintsRequest req = SyncConstraintsRequest.newBuilder()
                 .addAllItems(items)
                 .setProjectId(nullToEmpty(constraint.getProjectId()))
@@ -229,6 +230,7 @@ public class TimeseriesCoreGrpcClient {
             reqBuilder.addAllItems(items);
             ruleCount += items.size();
         }
+        if (ruleCount == 0) return SyncResult.success();
         TimeseriesConstraint first = constraints.get(0);
         reqBuilder.setProjectId(nullToEmpty(first.getProjectId()));
         LOG.info("[{}] -> syncConstraints batch constraints={} rules={} at {}",
@@ -240,7 +242,7 @@ public class TimeseriesCoreGrpcClient {
             TimeseriesConstraint constraint, boolean enabled) {
         List<ExpandedConstraintRule> expandedRules = constraintExpansionResolver.expandConstraint(constraint);
         String ruleSetId = nullToEmpty(constraint.getRuleSetId()).trim();
-        if (!ruleSetId.isEmpty() && expandedRules.size() != 1) {
+        if (constraint.getProductKey() == null && !ruleSetId.isEmpty() && expandedRules.size() != 1) {
             throw new BusinessException(
                     "Each named combination member must resolve to exactly one sequence mapping");
         }
@@ -250,7 +252,7 @@ public class TimeseriesCoreGrpcClient {
                     .setConstraintId(expandedRule.constraintId())
                     .setProjectId(nullToEmpty(constraint.getProjectId()))
                     .setRuleSetId(ruleSetId)
-                    .setRuleInstanceId(nullToEmpty(constraint.getRuleInstanceId()).trim())
+                    .setRuleInstanceId(constraint.getProductKey() == null ? nullToEmpty(constraint.getRuleInstanceId()).trim() : expandedRule.deviceId())
                     .putAllVariableMapping(expandedRule.variableMapping());
             // Core 校验要求上下界均有限且有序（lower <= upper），不支持单边规则。
             // 单边约束缺失的一侧用有限极值补齐，仅作用于 gRPC 消息，不回写实体。
