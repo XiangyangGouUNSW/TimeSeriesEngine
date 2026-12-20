@@ -7,7 +7,7 @@ import { toastError } from '../composables/toast'
 const props = defineProps({ table: Object, categories: Array })
 const emit = defineEmits(['close','save'])
 const blank = () => ({ key:'', categoryId:'', dataType:'double', seriesKind:'CONTINUOUS', samplingIntervalMs:1000, unit:'', graphAttributeName:'' })
-const { children, attributes, tags, ...fields } = props.table
+const { children, displayName, attributes, tags, ...fields } = props.table
 const form = ref({ timestampColumn:'time', ...fields })
 const attrs = ref(attributes ? Object.entries(attributes).map(([key,v]) => ({ key,...v })) : [blank()])
 const labels = ref(Object.entries(tags || {}).map(([key,type]) => ({ key,type })))
@@ -41,7 +41,8 @@ function submit() {
         <label>时间列<input v-model.trim="form.timestampColumn" required /></label>
         <label>图谱 ID<input v-model.trim="form.graphId" /></label>
         <label>本体版本 ID<input v-model.trim="form.ontologyVersionId" /></label>
-        <label>本体对象 ID<input v-model.trim="form.ontologyObjectId" /></label>
+        <label>本体对象 ID<input v-model.trim="form.ontologyObjectId" @input="form.ontologyObjectName = ''" /></label>
+        <label v-if="form.ontologyObjectId">本体对象名称<input v-model.trim="form.ontologyObjectName" /></label>
       </div>
       <h4>测点 · {{ attrs.length }}</h4>
 

@@ -59,6 +59,25 @@ class AccessMigrationTests {
         mvc.perform(post(BASE+"/kafka/tasks/inlet").contentType("application/json").content(TASK_BODY))
                 .andExpect(status().isCreated()).andExpect(jsonPath("$.data.enabled").value(true));
     }
+    @Test void linkedNamesAndProjectScopedOverview() throws Exception {
+        create();
+        mvc.perform(get(BASE+"/overview")).andExpect(jsonPath("$.data.superTables[0].displayName").value("Pump"));
+        mvc.perform(get(BASE+"/overview?projectId=other")).andExpect(jsonPath("$.data.superTables").isEmpty());
+        var table = (com.fasterxml.jackson.databind.node.ObjectNode) JSON.readTree(TABLE_BODY);
+        table.put("ontologyObjectName","Hydraulic");
+        mvc.perform(put(BASE+"/super-tables/pump").contentType("application/json").content(table.toString()))
+                .andExpect(status().isOk());
+        mvc.perform(post(BASE+"/devices").contentType("application/json").content("""
+                {"taskId":"inlet","deviceKey":"p01","productKey":"pump","name":"Local",
+                 "ontologyInstanceId":"i1","ontologyInstanceName":"Station"}
+                """)).andExpect(status().isCreated());
+        mvc.perform(get(BASE+"/table-tree?keyword=Hydraulic"))
+                .andExpect(jsonPath("$.data[0].name").value("Pump"))
+                .andExpect(jsonPath("$.data[0].displayName").value("Hydraulic"))
+                .andExpect(jsonPath("$.data[0].children[0].displayName").value("Station"));
+        mvc.perform(get(BASE+"/super-tables?keyword=Hydraulic")).andExpect(jsonPath("$.data[0].id").value("pump"));
+    }
+
     @Test void projectsAreIndependent() throws Exception {
         create();
         mvc.perform(get(BASE+"/super-tables?projectId=other")).andExpect(jsonPath("$.data").isEmpty());

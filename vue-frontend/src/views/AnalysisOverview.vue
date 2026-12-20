@@ -12,7 +12,7 @@ const { loading, error, reload, request, run } = useAccess(async get => {
 })
 const matches = computed(() => data.value?.devices.filter(d =>
   [d.displayName,d.deviceInstanceId,...d.deviceKeys].some(v => v.toLowerCase().includes(keyword.value.trim().toLowerCase()))))
-const groups = [['forecastTasks','预测方案'],['anomalyTasks','异常检测方案'],['categories','测点类别'],['constraintGroups','约束组']]
+const groups = [['forecastTasks','预测方案'],['anomalyTasks','异常检测方案'],['superTables','设备类别'],['constraintGroups','约束组']]
 function open(id) {
   run(async () => { device.value = (await request('devices/' + keyPath(id))).data })
 }
@@ -41,11 +41,12 @@ function open(id) {
         <div v-else class="scroll"><table>
           <thead><tr><th>名称 / 标识</th><th>配置</th><th>状态</th></tr></thead>
           <tbody><tr v-for="(it,i) in data[k]" :key="i">
-            <td>{{ it.taskName || it.categoryName || it.ruleSetId }}<small>{{ it.taskId || it.categoryId || it.ruleInstanceId }}</small></td>
+            <td>{{ it.taskName || it.displayName || it.name || it.ruleSetId }}<small>{{ it.taskId || it.id || it.ruleInstanceId }}</small></td>
             <td v-if="it.taskId">{{ it.modelKey || it.methods?.join('、') }} · {{ it.runIntervalSeconds ? it.runIntervalSeconds+' 秒' : '动态调度' }}</td>
-            <td v-else-if="it.categoryId">{{ it.dataType }} {{ it.defaultUnit }}</td>
+            <td v-else-if="k === 'superTables'">{{ Object.keys(it.attributes).length }} 个测点</td>
             <td v-else>{{ it.memberCount }} 条约束</td>
-            <td>{{ it.status || it.effectiveStatus || it.confirmStatus }}</td>
+            <td v-if="k === 'superTables'">{{ it.ontologyObjectId ? '已关联本体' : '未关联本体' }}</td>
+            <td v-else>{{ it.status || it.effectiveStatus || it.confirmStatus }}</td>
           </tr></tbody>
         </table></div>
       </details>

@@ -48,6 +48,8 @@ class DeviceQueries {
         for (var row : catalog.rows(project,DEVICE)) {
             var card = new Card(row.get("id").asText());
             row.fields().forEachRemaining(e -> card.metadata.put(e.getKey(),JSON.convertValue(e.getValue(),Object.class)));
+            String linked = row.path("ontologyInstanceName").asText("");
+            if (!linked.isBlank()) card.displayName = linked;
             card.deviceKeys.add(row.get("deviceKey").asText());
             card.deviceNames.add(row.get("name").asText());
             cards.put(card.deviceInstanceId,card);
@@ -67,6 +69,11 @@ class DeviceQueries {
         return cards.values().stream().filter(c -> (!unbound || !c.bound()) && c.matches(keyword)).toList();
     }
 
+    static com.fasterxml.jackson.databind.node.ObjectNode tableView(com.fasterxml.jackson.databind.node.ObjectNode row) {
+        String linked = row.path("ontologyObjectName").asText("");
+        return row.deepCopy().put("displayName", linked.isBlank() ? row.path("name").asText() : linked);
+    }
+
     List<Map<String,Object>> tree(String project,String keyword,boolean unboundTables,boolean unboundDevices) {
         var children = cards(project,"",unboundDevices).stream().filter(c -> c.metadata.containsKey("productKey"))
                 .collect(Collectors.groupingBy(c -> c.metadata.get("productKey").toString()));
@@ -75,11 +82,11 @@ class DeviceQueries {
             if (unboundTables && !row.path("ontologyObjectId").asText("").isBlank()) continue;
             String id = row.get("id").asText();
             var devices = children.getOrDefault(id,List.of());
-            boolean tableMatch = match(keyword,id,row.get("name").asText());
+            boolean tableMatch = match(keyword,id,row.get("name").asText(),row.path("ontologyObjectName").asText(null));
             if (!tableMatch) devices = devices.stream().filter(c -> c.matches(keyword)).toList();
             if (devices.isEmpty() && (!tableMatch || unboundDevices)) continue;
             Map<String,Object> node = new LinkedHashMap<>();
-            row.fields().forEachRemaining(e -> node.put(e.getKey(),JSON.convertValue(e.getValue(),Object.class)));
+            tableView(row).fields().forEachRemaining(e -> node.put(e.getKey(),JSON.convertValue(e.getValue(),Object.class)));
             node.put("children",devices);
             result.add(node);
         }
@@ -132,7 +139,10 @@ class DeviceQueries {
         categories.setProjectId(project);
         var groups = new ConstraintQueryRequest();
         groups.setProjectId(project);
-        return Map.of("devices",devices,"deviceCount",devices.size(),
+        var tables = catalog.rows(project,TABLE).stream()
+                .map(row -> JSON.convertValue(tableView(row), Object.class)).toList();
+        return Map.of("superTables",tables,
+                "devices",devices,"deviceCount",devices.size(),
                 "deviceIds",devices.stream().map(c -> c.deviceInstanceId).sorted().toList(),
                 "categories",semantic.listCategories(categories),"constraintGroups",semantic.listConstraintGroups(groups),
                 "forecastTasks",f,"anomalyTasks",a);

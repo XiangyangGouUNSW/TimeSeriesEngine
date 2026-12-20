@@ -66,12 +66,13 @@ class AccessController {
     Object tables(@RequestParam(required=false) String projectId, @RequestParam(defaultValue="") String keyword,@RequestParam(defaultValue="false") boolean unbound) {
         String project = catalog.project(projectId);
         return ok(catalog.rows(project,TABLE).stream().filter(t -> (!unbound || t.path("ontologyObjectId").asText("").isEmpty())
-                && DeviceQueries.match(keyword,t.path("name").asText(),t.path("id").asText())).toList());
+                && DeviceQueries.match(keyword,t.path("name").asText(),t.path("id").asText(),t.path("ontologyObjectName").asText(null)))
+                .map(DeviceQueries::tableView).toList());
     }
 
     @GetMapping("/super-tables/{key}")
     Object getTable(@RequestParam(required=false) String projectId, @PathVariable String key) {
-        String project = catalog.project(projectId); return ok(catalog.get(project,TABLE,key)); }
+        String project = catalog.project(projectId); return ok(DeviceQueries.tableView(catalog.get(project,TABLE,key))); }
 
     @PostMapping("/super-tables/{key}")
     @ResponseStatus(HttpStatus.CREATED)

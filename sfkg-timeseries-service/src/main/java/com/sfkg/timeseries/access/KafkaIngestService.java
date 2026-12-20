@@ -107,7 +107,7 @@ class KafkaIngestService {
             points.add(p);
         }
         // No registration or write until every point is valid.
-        if (runtime.id() != null) catalog.register(runtime,id,new Device(runtime.id(),product,device,name,null,null));
+        if (runtime.id() != null) catalog.register(runtime,id,new Device(runtime.id(),product,device,name,null,null,null));
         manager.ensureTableLoaded(CachedTable.INSTANCE_CONFIG);
         configs.values().forEach(this::ensure);
         var batch = new TimeseriesDataSaveRequest();

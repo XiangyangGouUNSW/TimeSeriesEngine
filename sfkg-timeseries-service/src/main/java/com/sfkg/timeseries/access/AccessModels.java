@@ -62,10 +62,11 @@ final class AccessModels {
             check(unit != null && samplingIntervalMs > 0, "Invalid unit or samplingIntervalMs");
         }
     }
-    record Table(String name, String ontologyVersionId, String ontologyObjectId, String timestampColumn,
+    record Table(String name, String ontologyVersionId, String ontologyObjectId, String ontologyObjectName, String timestampColumn,
                  Map<String,String> tags, Map<String,Attribute> attributes, String graphId) {
         Table {
             text(name,"name");
+            if (ontologyObjectId == null || ontologyObjectId.isBlank()) ontologyObjectName = null;
             timestampColumn = timestampColumn == null ? "time" : text(timestampColumn,"timestampColumn");
             tags = tags == null ? Map.of() : tags;
             check(tags.values().stream().allMatch(v -> v != null && List.of("double","int64","bool","string").contains(v)), "Invalid tag type");
@@ -73,8 +74,9 @@ final class AccessModels {
         }
     }
     record Device(String taskId, String productKey, String deviceKey, String name,
-                  Map<String,Object> tags, String ontologyInstanceId) {
+                  Map<String,Object> tags, String ontologyInstanceId, String ontologyInstanceName) {
         Device {
+            if (ontologyInstanceId == null || ontologyInstanceId.isBlank()) ontologyInstanceName = null;
             key(taskId); text(productKey,"productKey"); text(deviceKey,"deviceKey"); text(name,"name");
             tags = tags == null ? Map.of() : tags;
         }

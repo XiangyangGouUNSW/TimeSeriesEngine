@@ -21,7 +21,7 @@ const { reload, loading, error, request, save, run } = useAccess(async get => {
 const visible = computed(() => {
   const match = (...values) => values.some(v => v?.toLowerCase().includes(keyword.value.trim().toLowerCase()))
   return tables.value.filter(t => !onlyTables.value || !t.ontologyObjectId).map(t => {
-    const tableMatch = match(t.name,t.id)
+    const tableMatch = match(t.name,t.id,t.displayName)
     const devices = t.children.filter(d => (tableMatch || match(d.displayName,d.deviceInstanceId,...d.deviceKeys,...d.deviceNames))
       && (!onlyDevices.value || (!d.ontologyInstanceId && !d.sequences.some(s => s.graphDeviceId || s.timeseriesNodeId))))
     return { t, devices, tableMatch }
@@ -50,10 +50,10 @@ function editDevice(t,d) {
   const available = tasks.value.filter(task => task.productKeys.includes(t.id))
   if (!available.length) return toastError('请先为此超级表配置 Kafka 接入任务')
   device.value = { t, available, id:d?.id, taskId:d?.taskId || available[0].id, deviceKey:d?.deviceKey || '',
-    name:d?.name || '', tags:{...d?.tags}, ontologyInstanceId:d?.ontologyInstanceId || '' }
+    name:d?.name || '', tags:{...d?.tags}, ontologyInstanceId:d?.ontologyInstanceId || '', ontologyInstanceName:d?.ontologyInstanceName || '' }
 }
 function saveDevice() {
-  const { id, taskId, name, deviceKey, t, ontologyInstanceId, tags } = device.value
+  const { id, taskId, name, deviceKey, t, ontologyInstanceId, ontologyInstanceName, tags } = device.value
   const values = {}
   for (const [key,type] of Object.entries(t.tags)) {
     const v = tags[key]
@@ -62,7 +62,7 @@ function saveDevice() {
     values[key] = ['double','int64'].includes(type) ? Number(v) : v
   }
   save(id ? 'devices/'+keyPath(id) : 'devices',id?'put':'post',
-    {taskId,productKey:t.id,deviceKey,name,tags:values,ontologyInstanceId:ontologyInstanceId||null},
+    {taskId,productKey:t.id,deviceKey,name,tags:values,ontologyInstanceId:ontologyInstanceId||null,ontologyInstanceName:ontologyInstanceName||null},
     '子表已保存',()=>{ expanded.value.add(t.id); device.value=null })
 }
 function show(id) {
@@ -87,7 +87,7 @@ function show(id) {
       <thead><tr><th>超级表 / 子表</th><th>测点</th><th>本体对象 / 实例</th><th>操作</th></tr></thead>
       <tbody v-for="{t,devices} in visible" :key="t.id">
         <tr>
-          <td><button class="link" @click="toggle(t.id)"><component :is="isOpen(t.id) ? ChevronDown : ChevronRight" />{{ t.name }} ({{ devices.length }})</button><small>{{ t.id }}</small></td>
+          <td><button class="link" @click="toggle(t.id)"><component :is="isOpen(t.id) ? ChevronDown : ChevronRight" />{{ t.displayName || t.name }} ({{ devices.length }})</button><small>{{ t.id }}</small></td>
           <td>{{ Object.keys(t.attributes).join('、') }}</td>
           <td>{{ t.ontologyObjectId || '未关联' }}</td>
           <td><div class="tools">
@@ -117,7 +117,8 @@ function show(id) {
           <label>接入任务<select v-model="device.taskId" :disabled="!!device.id"><option v-for="a in device.available" :key="a.id">{{ a.id }}</option></select></label>
           <label>设备键<input v-model.trim="device.deviceKey" required :readonly="!!device.id" /></label>
           <label>设备名称<input v-model.trim="device.name" required /></label>
-          <label>本体实例 ID<input v-model.trim="device.ontologyInstanceId" /></label>
+          <label>本体实例 ID<input v-model.trim="device.ontologyInstanceId" @input="device.ontologyInstanceName = ''" /></label>
+          <label v-if="device.ontologyInstanceId">本体实例名称<input v-model.trim="device.ontologyInstanceName" /></label>
           <label v-for="(type,key) in device.t.tags" :key="key">{{ key }} ({{ type }})
             <select v-if="type==='bool'" v-model="device.tags[key]"><option value="">未设置</option><option :value="true">是</option><option :value="false">否</option></select>
             <input v-else :type="type==='string'?'text':'number'" :step="type==='int64'?1:'any'" v-model="device.tags[key]" />
