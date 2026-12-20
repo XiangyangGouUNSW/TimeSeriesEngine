@@ -76,6 +76,18 @@ class GraphApiClientTests {
     }
 
     @Test
+    void deviceKeyQueryAvoidsBackslashEscapesAndChecksTheReturnedKey() throws Exception {
+        String uri = "http://gbuilder.org/knowledge/graph/g1/entity/device1";
+        response.set(json.writeValueAsString(Map.of("code", 0, "data", Map.of("rows", List.of(
+                Map.of("entity", uri, "name", "pump", "type", "Equipment",
+                        "properties", "{\"deviceKey\": \"sensor.03+test\"}"))))));
+        assertEquals("pump", client.findEntityByDeviceKey("g1", "sensor.03+test").orElseThrow().name());
+        String pattern = "\"deviceKey\" *: *\"sensor[.]03[+]test\"";
+        assertTrue(request.get().path("query").asText().contains(json.writeValueAsString(pattern)));
+        assertThrows(BusinessException.class, () -> client.findEntityByDeviceKey("g1", "another"));
+    }
+
+    @Test
     void omitsAuthorizationHeaderWhenServiceAuthIsDisabled() throws Exception {
         response.set(json.writeValueAsString(Map.of("code", 0, "data", Map.of("truncated", false, "rows", List.of()))));
         GraphApiProperties p = new GraphApiProperties();

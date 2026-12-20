@@ -218,7 +218,7 @@ public class DeviceGraphSyncService {
     public void recordPoint(IngestPointDTO point) {
         if (!properties.isEnabled()) return;
         TimeseriesInstanceConfig instance = cache.getInstanceBySequenceId(point.getProjectId(), point.getSequenceId());
-        if (instance == null || !hasBinding(instance) || !present(instance.getTimeseriesNodeId())) return;
+        if (instance == null || !hasBinding(instance)) return;
         Object value;
         if (point.getDoubleValue() != null) value = point.getDoubleValue();
         else if (point.getInt64Value() != null) value = point.getInt64Value();
@@ -226,7 +226,7 @@ public class DeviceGraphSyncService {
         else value = point.getStringValue();
         if (value == null || point.getTime() == null) return;
         Sample sample = new Sample(instance.getProjectId(), instance.getSequenceId(), instance.getGraphId(),
-                present(instance.getGraphDeviceName()) ? instance.getGraphDeviceName() : instance.getDeviceName(),
+                instance.getDeviceName(),
                 instance.getAttributeName(), present(instance.getPropertyIri())
                         ? instance.getPropertyIri() : instance.getAttributeName(), point.getTime(), value);
         samples.computeIfAbsent(new SequenceKey(point.getProjectId(), point.getSequenceId()), key -> new SampleState())
@@ -240,7 +240,17 @@ public class DeviceGraphSyncService {
         Map<DeviceKey, List<Sample>> groups = new LinkedHashMap<>();
         samples.values().forEach(state -> {
             Sample sample = state.pending();
-            if (sample != null) groups.computeIfAbsent(new DeviceKey(sample.graphId(), sample.deviceName()), key -> new ArrayList<>()).add(sample);
+            if (sample == null) return;
+            // 首次上报可能早于异步绑定完成。只保留最新点，绑定完成后使用图谱侧设备名。
+            TimeseriesInstanceConfig instance = cache.getInstanceBySequenceId(sample.projectId(), sample.sequenceId());
+            if (instance == null || !present(instance.getTimeseriesNodeId())) return;
+            if (!sample.graphId().equals(instance.getGraphId()) || !sample.deviceName().equals(instance.getDeviceName())
+                    || !sample.attributeName().equals(instance.getAttributeName())) {
+                state.complete(sample);
+                return;
+            }
+            String name = present(instance.getGraphDeviceName()) ? instance.getGraphDeviceName() : instance.getDeviceName();
+            groups.computeIfAbsent(new DeviceKey(sample.graphId(), name), key -> new ArrayList<>()).add(sample);
         });
         for (var group : groups.entrySet()) {
             try {
@@ -280,7 +290,7 @@ public class DeviceGraphSyncService {
             initialDelayString = "${timeseries.graph-api.event-flush-millis:1000}")
     public synchronized void flushEvents() {
         if (!properties.isEnabled() || !cache.isLoaded(CachedTable.INSTANCE_CONFIG)) return;
-        for (GraphEventOutbox.Job job : outbox.pending(properties.getEventBatchSize())) {
+        for (GraphEventOutbox.Job job : outbox.pending(properties.getEventBatchSize(), this::bindingsReady)) {
             try {
                 projectEvent(job.getEvent());
                 outbox.complete(job);
@@ -289,6 +299,16 @@ public class DeviceGraphSyncService {
                         job.getEvent().getProjectId(), job.getEvent().getEventId(), e.getMessage());
             }
         }
+    }
+
+    // 首次上报就可能触发告警。绑定未就绪的事件保留在队列中，不占用本批其他事件的名额。
+    private boolean bindingsReady(TimeseriesEvent event) {
+        if (event.getRelatedSequences() == null) return true;
+        for (String id : event.getRelatedSequences()) {
+            TimeseriesInstanceConfig instance = cache.getInstanceBySequenceId(event.getProjectId(), id);
+            if (instance != null && hasBinding(instance) && !present(instance.getTimeseriesNodeId())) return false;
+        }
+        return true;
     }
 
     private void projectEvent(TimeseriesEvent event) {

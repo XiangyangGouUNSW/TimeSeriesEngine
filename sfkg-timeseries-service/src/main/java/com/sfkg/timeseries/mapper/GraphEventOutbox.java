@@ -5,6 +5,7 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Objects;
 import java.util.UUID;
+import java.util.function.Predicate;
 import lombok.Data;
 import org.springframework.beans.BeanUtils;
 import org.springframework.beans.factory.annotation.Value;
@@ -36,8 +37,13 @@ public class GraphEventOutbox {
                 && Objects.equals(old.getEvent().getEventId(), event.getEventId()), job);
     }
 
-    public synchronized List<Job> pending(int limit) {
-        return store.readAll().stream().limit(Math.max(1, limit)).toList();
+    public List<Job> pending(int limit) {
+        return pending(limit, event -> true);
+    }
+
+    public synchronized List<Job> pending(int limit, Predicate<TimeseriesEvent> ready) {
+        return store.readAll().stream().filter(job -> ready.test(job.getEvent()))
+                .limit(Math.max(1, limit)).toList();
     }
 
     public synchronized void complete(Job job) {

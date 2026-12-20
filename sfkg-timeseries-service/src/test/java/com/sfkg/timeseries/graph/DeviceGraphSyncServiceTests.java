@@ -98,6 +98,26 @@ class DeviceGraphSyncServiceTests {
     }
 
     @Test
+    void retainsLatestPointUntilBindingResolvesTheGraphDeviceName() {
+        TimeseriesInstanceConfig current = instance("p1", "s1", "temperature");
+        current.setTimeseriesNodeId(null);
+        current.setDeviceName("local-name");
+        cache.putInstanceConfig(current);
+        service.recordPoint(point("p1", "s1", 200L, 22));
+        service.recordPoint(point("p1", "s1", 100L, 11));
+        service.flushSamples();
+        verifyNoInteractions(client);
+
+        current.setGraphDeviceName("pump");
+        current.setTimeseriesNodeId("ts-id");
+        cache.putInstanceConfig(current);
+        service.flushSamples();
+        service.flushSamples();
+        verify(client).updateAttributes("g1", device, Map.of("temperature", "22.0"));
+        verify(client, never()).findEntity("g1", "local-name");
+    }
+
+    @Test
     void failedAsyncBindingRemainsPendingForNextFlush() {
         cache.putInstanceConfig(instance("p1", "s1", "temperature"));
         GraphBindingOutbox bindingOutbox = new GraphBindingOutbox(directory.toString());
@@ -185,6 +205,37 @@ class DeviceGraphSyncServiceTests {
         service.flushSamples();
         verify(client).updateAttributes("g1", device, Map.of("temperature", Long.toString(Long.MAX_VALUE)));
         verify(client).updateAttributes("g2", device, Map.of("pressure", "2.0"));
+    }
+
+    @Test
+    void waitsForAllEventBindingsWithoutBlockingOtherEvents() {
+        properties.setEventBatchSize(1);
+        TimeseriesInstanceConfig pending = instance("p1", "s1", "temperature");
+        pending.setTimeseriesNodeId(null);
+        cache.putInstanceConfig(pending);
+        cache.putInstanceConfig(instance("p1", "s2", "pressure"));
+        TimeseriesEvent first = event();
+        first.setRelatedSequences(List.of("s1", "s2"));
+        service.onEvent(first);
+        TimeseriesEvent second = event();
+        second.setEventId("e2");
+        second.setRelatedSequences(List.of("s2"));
+        service.onEvent(second);
+        for (String id : List.of("e1", "e2")) {
+            String name = "event_p1_" + id;
+            when(client.findEntity("g1", name)).thenReturn(Optional.of(new GraphApiClient.Entity(
+                    id, name, "event", "", Map.of("projectId", "p1", "eventId", id))));
+        }
+        service.flushEvents();
+        verify(client, never()).findEntity("g1", "event_p1_e1");
+        verify(client).link("g1", List.of(GraphApiClient.relation("e2", "ts-s2", "involves_sequence")));
+        assertEquals("e1", outbox.pending(1).get(0).getEvent().getEventId());
+
+        cache.putInstanceConfig(instance("p1", "s1", "temperature"));
+        service.flushEvents();
+        verify(client).link("g1", List.of(GraphApiClient.relation("e1", "ts-s1", "involves_sequence"),
+                GraphApiClient.relation("e1", "ts-s2", "involves_sequence")));
+        assertTrue(outbox.pending(1).isEmpty());
     }
 
     @Test

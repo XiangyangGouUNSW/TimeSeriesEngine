@@ -66,15 +66,20 @@ public class GraphApiClient {
     public Optional<Entity> findEntityByDeviceKey(String graphId, String key) {
         // Platform attributes are stored as a JSON object in properties_json.
         String encodedKey = literal(key);
-        String pattern = "\"deviceKey\"\\s*:\\s*" + escapeRegex(encodedKey);
+        // GraphAPI 的 SPARQL 解析器拒绝正则里的反斜杠转义。兼容紧凑和带空格的 properties_json。
+        String pattern = "\"deviceKey\" *: *" + escapeRegex(encodedKey);
         return findEntity(graphId, "FILTER(REGEX(STR(?properties), " + literal(pattern) + "))\n", null, key);
     }
 
     private static String escapeRegex(String value) {
         StringBuilder escaped = new StringBuilder();
         for (char c : value.toCharArray()) {
-            if ("\\.^$|?*+()[]{}".indexOf(c) >= 0) escaped.append('\\');
-            escaped.append(c);
+            if (".$|?*+()[]{}".indexOf(c) >= 0) {
+                escaped.append('[').append(c).append(']');
+            } else {
+                if (c == '\\' || c == '^') escaped.append('\\');
+                escaped.append(c);
+            }
         }
         return escaped.toString();
     }
