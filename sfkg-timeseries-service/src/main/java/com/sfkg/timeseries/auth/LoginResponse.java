@@ -5,5 +5,6 @@ import java.util.Set;
 public record LoginResponse(
         String userId,
         String username,
-        Set<String> permissions) {
+        Set<String> permissions,
+        boolean loginEnabled) {
 }

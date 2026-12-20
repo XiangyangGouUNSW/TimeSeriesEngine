@@ -72,7 +72,15 @@ class AccessLoginTests {
     }
     @Test void localTestMode() throws Exception {
         var mvc = start(false);
-        mvc.perform(get("/api/auth/me")).andExpect(status().isOk()).andExpect(jsonPath("$.data.username").value("local-test"));
+        mvc.perform(get("/api/auth/me")).andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.username").value("local-test"))
+                .andExpect(jsonPath("$.data.loginEnabled").value(false));
+        mvc.perform(post("/api/auth/login").contentType("application/json")
+                .content("""
+                    {"username":"wrong","password":"wrong"}
+                    """)).andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.username").value("local-test"))
+                .andExpect(jsonPath("$.data.loginEnabled").value(false));
         mvc.perform(get("/api/auth/csrf")).andExpect(status().isOk());
         mvc.perform(get("/api/timeseries/kafka/tasks")).andExpect(status().isOk());
         mvc.perform(post("/api/timeseries/kafka/task/validate").contentType("application/json")

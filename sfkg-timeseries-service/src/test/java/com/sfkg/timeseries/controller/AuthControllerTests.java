@@ -39,7 +39,8 @@ class AuthControllerTests {
 
         MockMvc mockMvc = MockMvcBuilders.standaloneSetup(new AuthController(
                 authenticationManager,
-                new HttpSessionSecurityContextRepository())).build();
+                new HttpSessionSecurityContextRepository(),
+                true)).build();
 
         MvcResult result = mockMvc.perform(post("/api/auth/login")
                         .contentType(MediaType.APPLICATION_JSON)

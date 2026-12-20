@@ -6,6 +6,8 @@ import com.sfkg.timeseries.auth.LoginRequest;
 import com.sfkg.timeseries.auth.LoginResponse;
 import com.sfkg.timeseries.common.ApiResult;
 import java.util.Map;
+import java.util.Set;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
 import org.springframework.security.authentication.AbstractAuthenticationToken;
@@ -38,19 +40,30 @@ public class AuthController {
 
     private final AuthenticationManager authenticationManager;
     private final SecurityContextRepository securityContextRepository;
+    private final boolean loginEnabled;
 
     public AuthController(
             AuthenticationManager authenticationManager,
-            SecurityContextRepository securityContextRepository) {
+            SecurityContextRepository securityContextRepository,
+            @Value("${timeseries.auth.login-enabled:true}") boolean loginEnabled) {
         this.authenticationManager = authenticationManager;
         this.securityContextRepository = securityContextRepository;
+        this.loginEnabled = loginEnabled;
     }
 
     @PostMapping("/login")
     public ResponseEntity<ApiResult<LoginResponse>> login(
-            @RequestBody LoginRequest request,
+            @RequestBody(required = false) LoginRequest request,
             HttpServletRequest httpRequest,
             HttpServletResponse httpResponse) {
+        if (!loginEnabled) {
+            LoginResponse data = new LoginResponse(
+                    "local-test",
+                    "local-test",
+                    Set.of("HISTORY_DATA", "CONFIG_INFO", "TASK_INFO"),
+                    false);
+            return ResponseEntity.ok(ApiResult.success("login success", data));
+        }
         if (request == null
                 || request.getUsername() == null
                 || request.getUsername().isBlank()
@@ -80,7 +93,7 @@ public class AuthController {
 
             AuthenticatedUser user = (AuthenticatedUser) authentication.getPrincipal();
             LoginResponse data = new LoginResponse(
-                    user.getUserId(), user.getUsername(), user.getPermissions());
+                    user.getUserId(), user.getUsername(), user.getPermissions(), loginEnabled);
             return ResponseEntity.ok(ApiResult.success("login success", data));
         } catch (CredentialsExpiredException exception) {
             return ResponseEntity.status(HttpStatus.UNAUTHORIZED)
@@ -97,7 +110,7 @@ public class AuthController {
     @GetMapping("/me")
     public ApiResult<LoginResponse> currentUser(@AuthenticationPrincipal AuthenticatedUser user) {
         return ApiResult.success("current user query success",
-                new LoginResponse(user.getUserId(), user.getUsername(), user.getPermissions()));
+                new LoginResponse(user.getUserId(), user.getUsername(), user.getPermissions(), loginEnabled));
     }
 
     @GetMapping("/csrf")

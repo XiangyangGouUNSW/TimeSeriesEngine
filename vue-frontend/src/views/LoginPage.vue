@@ -1,5 +1,5 @@
 <script setup>
-import { reactive, ref } from 'vue'
+import { onMounted, reactive, ref } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { authStore } from '../stores/auth'
 
@@ -9,15 +9,24 @@ const form = reactive({ username: '', password: '' })
 const errorMessage = ref('')
 const submitting = ref(false)
 
+function redirectTarget() {
+  return typeof route.query.redirect === 'string' && route.query.redirect !== '/login'
+    ? route.query.redirect
+    : authStore.defaultPath()
+}
+
+onMounted(async () => {
+  if (await authStore.ensureLoaded(true)) {
+    await router.replace(redirectTarget())
+  }
+})
+
 async function submit() {
   errorMessage.value = ''
   submitting.value = true
   try {
     await authStore.login(form)
-    const redirect = typeof route.query.redirect === 'string'
-      ? route.query.redirect
-      : authStore.defaultPath()
-    await router.replace(redirect)
+    await router.replace(redirectTarget())
   } catch (error) {
     errorMessage.value = error.message || '登录失败'
   } finally {

@@ -42,7 +42,7 @@ async function logout() {
       <div class="brand">⏱ Timeseries</div>
       <div class="account-bar">
         <span>{{ authStore.user?.username }}</span>
-        <button type="button" title="退出登录" @click="logout">退出</button>
+        <button v-if="authStore.loginEnabled" type="button" title="退出登录" @click="logout">退出</button>
       </div>
       <nav>
         <router-link

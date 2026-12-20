@@ -7,6 +7,7 @@ const state = reactive({
   initialized: false,
   loading: false,
   loadPromise: null,
+  loginEnabled: true,
 })
 
 async function initializeCsrfCookie() {
@@ -22,6 +23,10 @@ export const authStore = {
     return state.user
   },
 
+  get loginEnabled() {
+    return state.loginEnabled
+  },
+
   get isAuthenticated() {
     return Boolean(state.user)
   },
@@ -34,8 +39,8 @@ export const authStore = {
     return this.permissions.includes(permission)
   },
 
-  async ensureLoaded() {
-    if (state.initialized) return Boolean(state.user)
+  async ensureLoaded(force = false) {
+    if (state.initialized && !force) return Boolean(state.user)
     if (state.loadPromise) return state.loadPromise
 
     state.loading = true
@@ -43,6 +48,9 @@ export const authStore = {
       .then(async (response) => {
         state.user = response.success ? response.data : null
         if (state.user) {
+          if (typeof state.user.loginEnabled === 'boolean') {
+            state.loginEnabled = state.user.loginEnabled
+          }
           await initializeCsrfCookie()
         }
         return Boolean(state.user)
@@ -65,6 +73,9 @@ export const authStore = {
       throw new Error(response.message || '登录失败')
     }
     state.user = response.data
+    if (typeof response.data?.loginEnabled === 'boolean') {
+      state.loginEnabled = response.data.loginEnabled
+    }
     state.initialized = true
     try {
       await initializeCsrfCookie()
