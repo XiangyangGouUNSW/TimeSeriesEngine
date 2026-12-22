@@ -10,7 +10,7 @@ const curves = computed(() => {
     if (!groups.has(name)) groups.set(name, [])
     groups.get(name).push({ time, value })
   }
-  if (evidence?.source === 'forecast') {
+  if (evidence?.source === 'FORECAST') {
     evidence.timestampsMs.forEach((time, i) => add('预测值', time, evidence.values[i]))
   } else {
     for (const p of evidence?.points || []) {
@@ -39,7 +39,7 @@ const curves = computed(() => {
 
 <template>
   <section v-if="context.windowStartMs != null">
-    <strong>{{ context.curveEvidence?.source === 'forecast' ? '预测窗口' : '异常窗口' }}（UTC）</strong>
+    <strong>{{ context.curveEvidence?.source === 'FORECAST' ? '预测窗口' : '异常窗口' }}（UTC）</strong>
     <p>{{ new Date(context.windowStartMs).toISOString() }} 至 {{ new Date(context.windowEndMs).toISOString() }}</p>
     <div v-for="curve in curves" :key="curve.name">
       {{ curve.name }} · 最小值 {{ curve.low }} · 最大值 {{ curve.high }}

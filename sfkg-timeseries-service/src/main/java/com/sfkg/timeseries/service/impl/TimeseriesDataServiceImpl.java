@@ -16,6 +16,7 @@ import com.sfkg.timeseries.cache.TimeseriesCacheManager;
 import com.sfkg.timeseries.cache.TimeseriesMemoryCache;
 import com.sfkg.timeseries.common.BusinessException;
 import com.sfkg.timeseries.common.DownstreamUnavailableException;
+import com.sfkg.timeseries.common.EnumValues;
 import com.sfkg.timeseries.common.IngestPointValueValidator;
 import com.sfkg.timeseries.common.ProjectIdValidator;
 import com.sfkg.timeseries.dto.HistoryDataQueryRequest;
@@ -163,12 +164,12 @@ public class TimeseriesDataServiceImpl implements TimeseriesDataService {
             throw new BusinessException(ApiResult.DATA_MISSING, "关联资源不存在或不属于当前项目", "ingest point sequence not found in project at index " + index
                     + ": " + point.getSequenceId());
         }
-        String dataType = instance.getDataType() == null ? "" : instance.getDataType().trim().toLowerCase();
+        String dataType = instance.getDataType() == null ? "" : EnumValues.dataType(instance.getDataType());
         boolean matches = switch (dataType) {
-            case "double" -> point.getDoubleValue() != null;
-            case "int64" -> point.getInt64Value() != null;
-            case "bool" -> point.getBoolValue() != null;
-            case "string" -> point.getStringValue() != null;
+            case "DOUBLE" -> point.getDoubleValue() != null;
+            case "INT64" -> point.getInt64Value() != null;
+            case "BOOL" -> point.getBoolValue() != null;
+            case "STRING" -> point.getStringValue() != null;
             default -> false;
         };
         if (!matches) {

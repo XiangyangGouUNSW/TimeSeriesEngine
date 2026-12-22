@@ -58,8 +58,8 @@ function saveDevice() {
   for (const [key,type] of Object.entries(t.tags)) {
     const v = tags[key]
     if (v == null || v === '') continue
-    if (type === 'int64' && !Number.isSafeInteger(Number(v))) return toastError('标签 '+key+' 需要安全整数')
-    values[key] = ['double','int64'].includes(type) ? Number(v) : v
+    if (type === 'INT64' && !Number.isSafeInteger(Number(v))) return toastError('标签 '+key+' 需要安全整数')
+    values[key] = ['DOUBLE','INT64'].includes(type) ? Number(v) : v
   }
   save(id ? 'devices/'+keyPath(id) : 'devices',id?'put':'post',
     {taskId,productKey:t.id,deviceKey,name,tags:values,ontologyInstanceId:ontologyInstanceId||null,ontologyInstanceName:ontologyInstanceName||null},
@@ -120,8 +120,8 @@ function show(id) {
           <label>本体实例 ID<input v-model.trim="device.ontologyInstanceId" @input="device.ontologyInstanceName = ''" /></label>
           <label v-if="device.ontologyInstanceId">本体实例名称<input v-model.trim="device.ontologyInstanceName" /></label>
           <label v-for="(type,key) in device.t.tags" :key="key">{{ key }} ({{ type }})
-            <select v-if="type==='bool'" v-model="device.tags[key]"><option value="">未设置</option><option :value="true">是</option><option :value="false">否</option></select>
-            <input v-else :type="type==='string'?'text':'number'" :step="type==='int64'?1:'any'" v-model="device.tags[key]" />
+            <select v-if="type==='BOOL'" v-model="device.tags[key]"><option value="">未设置</option><option :value="true">是</option><option :value="false">否</option></select>
+            <input v-else :type="type==='STRING'?'text':'number'" :step="type==='INT64'?1:'any'" v-model="device.tags[key]" />
           </label>
         </div>
         <footer><button type="button" @click="device=null">取消</button><button class="primary">保存子表</button></footer>

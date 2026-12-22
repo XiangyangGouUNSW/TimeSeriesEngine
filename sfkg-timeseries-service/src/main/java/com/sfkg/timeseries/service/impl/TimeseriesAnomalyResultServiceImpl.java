@@ -16,6 +16,7 @@ import com.sfkg.timeseries.cache.TimeseriesCacheManager;
 import com.sfkg.timeseries.cache.CachedTable;
 import com.sfkg.timeseries.client.AnomalyGrpcClient;
 import com.sfkg.timeseries.common.BusinessException;
+import com.sfkg.timeseries.common.EntityEnumNormalizer;
 import com.sfkg.timeseries.common.ProjectIdValidator;
 import com.sfkg.timeseries.dto.AnomalyResultQueryRequest;
 import com.sfkg.timeseries.entity.TimeseriesEvent;
@@ -55,7 +56,9 @@ public class TimeseriesAnomalyResultServiceImpl implements TimeseriesAnomalyResu
     @Override
     public AnomalyResultVO queryAnomalyResults(AnomalyResultQueryRequest request) {
         validateQuery(request);
-        return anomalyGrpcClient.queryAnomalyResult(request);
+        AnomalyResultVO result = anomalyGrpcClient.queryAnomalyResult(request);
+        EntityEnumNormalizer.normalize(result);
+        return result;
     }
 
     @Override
@@ -172,6 +175,7 @@ public class TimeseriesAnomalyResultServiceImpl implements TimeseriesAnomalyResu
                 ? buildAnomalyDescription(result) : null);
         event.setConfirmStatus("PENDING");
         event.setHandleStatus("UNHANDLED");
+        EntityEnumNormalizer.normalize(event);
         // audit fields
         LocalDateTime now = LocalDateTime.now();
         event.setCreateTime(now);

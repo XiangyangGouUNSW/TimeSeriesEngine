@@ -18,6 +18,8 @@ import com.sfkg.timeseries.cache.TimeseriesMemoryCache;
 import com.sfkg.timeseries.client.AnomalyGrpcClient;
 import com.sfkg.timeseries.common.BusinessException;
 import com.sfkg.timeseries.common.DownstreamSyncValidator;
+import com.sfkg.timeseries.common.EntityEnumNormalizer;
+import com.sfkg.timeseries.common.EnumValues;
 import com.sfkg.timeseries.common.ProjectIdValidator;
 import com.sfkg.timeseries.common.SemanticId;
 import com.sfkg.timeseries.dto.AnomalyTaskSaveRequest;
@@ -83,6 +85,11 @@ public class TimeseriesAnomalyTaskServiceImpl implements TimeseriesAnomalyTaskSe
         request.setProjectId(ProjectIdValidator.require(request.getProjectId()));
         requireTaskName(request.getTaskName());
         request.setStatus(normalizeTaskStatus(request.getStatus()));
+        if (request.getMethods() != null) {
+            request.setMethods(request.getMethods().stream()
+                    .map(EnumValues::detectMethod)
+                    .collect(Collectors.toList()));
+        }
         validateDetectObjects(request);
         if (request.getMethods() == null || request.getMethods().isEmpty()) {
             throw new BusinessException("methods must not be empty");
@@ -276,7 +283,7 @@ public class TimeseriesAnomalyTaskServiceImpl implements TimeseriesAnomalyTaskSe
             throw new BusinessException("detectMethod must not be empty");
         }
         for (String method : methods) {
-            if (!VALID_DETECT_METHODS.contains(method.toUpperCase())) {
+            if (!VALID_DETECT_METHODS.contains(EnumValues.upper(method))) {
                 throw new BusinessException("unsupported detectMethod: " + method
                         + ". Supported: " + VALID_DETECT_METHODS);
             }
@@ -397,6 +404,7 @@ public class TimeseriesAnomalyTaskServiceImpl implements TimeseriesAnomalyTaskSe
     private AnomalyTaskVO toVO(TimeseriesAnomalyTask entity) {
         AnomalyTaskVO vo = new AnomalyTaskVO();
         BeanUtils.copyProperties(entity, vo);
+        EntityEnumNormalizer.normalize(vo);
         return vo;
     }
 

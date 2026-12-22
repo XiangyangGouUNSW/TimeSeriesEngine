@@ -20,6 +20,8 @@ import com.sfkg.timeseries.cache.TimeseriesMemoryCache;
 import com.sfkg.timeseries.client.TimeseriesCoreGrpcClient;
 import com.sfkg.timeseries.common.BusinessException;
 import com.sfkg.timeseries.common.DownstreamSyncValidator;
+import com.sfkg.timeseries.common.EntityEnumNormalizer;
+import com.sfkg.timeseries.common.EnumValues;
 import com.sfkg.timeseries.auth.CurrentAuditUser;
 import com.sfkg.timeseries.common.ProjectIdValidator;
 import com.sfkg.timeseries.common.SemanticId;
@@ -41,9 +43,9 @@ public class TimeseriesInstanceServiceImpl implements TimeseriesInstanceService 
     private org.springframework.beans.factory.ObjectProvider<TimeseriesSemanticServiceImpl> semantic;
 
     private static final Logger LOG = LoggerFactory.getLogger(TimeseriesInstanceServiceImpl.class);
-    private static final Set<String> VALID_DATA_TYPES = Set.of("double", "int64", "bool", "string");
-    private static final Set<String> VALID_SERIES_KINDS = Set.of("CONTINUOUS", "DISCRETE", "CATEGORICAL");
-    private static final Set<String> VALID_ACCESS_STATUSES = Set.of("ENABLE", "DISABLE", "ENABLED", "DISABLED");
+    private static final Set<String> VALID_DATA_TYPES = EnumValues.DATA_TYPES;
+    private static final Set<String> VALID_SERIES_KINDS = EnumValues.SERIES_KINDS;
+    private static final Set<String> VALID_ACCESS_STATUSES = EnumValues.ACCESS_STATUSES;
 
     private final TimeseriesInstanceConfigMapper instanceConfigMapper;
     private final TimeseriesMemoryCache memoryCache;
@@ -101,6 +103,9 @@ public class TimeseriesInstanceServiceImpl implements TimeseriesInstanceService 
             throw new BusinessException("instance config request must not be null");
         }
         request.setProjectId(ProjectIdValidator.require(request.getProjectId()));
+        request.setDataType(EnumValues.dataType(request.getDataType()));
+        request.setSeriesKind(EnumValues.seriesKind(request.getSeriesKind()));
+        request.setAccessStatus(EnumValues.accessStatus(request.getAccessStatus()));
         if (request.getSequenceId() != null && request.getSequenceId().isBlank()) {
             throw new BusinessException("sequenceId must not be blank");
         }
@@ -111,9 +116,9 @@ public class TimeseriesInstanceServiceImpl implements TimeseriesInstanceService 
         if (request.getDataType() == null || request.getDataType().isBlank()) {
             throw new BusinessException("dataType must not be empty");
         }
-        if (!VALID_DATA_TYPES.contains(request.getDataType().trim().toLowerCase())) {
+        if (!VALID_DATA_TYPES.contains(request.getDataType())) {
             throw new BusinessException("unsupported dataType: " + request.getDataType()
-                    + " (expected double/int64/bool/string)");
+                    + " (expected DOUBLE/INT64/BOOL/STRING)");
         }
         if (request.getCategoryId() != null) {
             validateCategory(request.getProjectId(), request.getCategoryId());
@@ -122,7 +127,7 @@ public class TimeseriesInstanceServiceImpl implements TimeseriesInstanceService 
             if (!"CONFIRMED".equalsIgnoreCase(category.getConfirmStatus())) {
                 throw new BusinessException("instance category must be CONFIRMED: " + request.getCategoryId());
             }
-            if (!request.getDataType().trim().equalsIgnoreCase(category.getDataType())) {
+            if (!request.getDataType().equals(EnumValues.dataType(category.getDataType()))) {
                 throw new BusinessException("instance dataType must match category dataType: " + request.getCategoryId());
             }
         }
@@ -324,6 +329,7 @@ public class TimeseriesInstanceServiceImpl implements TimeseriesInstanceService 
     private InstanceConfigVO toVO(TimeseriesInstanceConfig entity) {
         InstanceConfigVO vo = new InstanceConfigVO();
         BeanUtils.copyProperties(entity, vo);
+        EntityEnumNormalizer.normalize(vo);
         return vo;
     }
 
@@ -350,7 +356,8 @@ public class TimeseriesInstanceServiceImpl implements TimeseriesInstanceService 
     }
 
     private void validateOptionalEnum(String field, String value, Set<String> supported) {
-        if (value != null && !value.isBlank() && !supported.contains(value.trim().toUpperCase())) {
+        String normalized = EnumValues.upper(value);
+        if (normalized != null && !normalized.isBlank() && !supported.contains(normalized)) {
             throw new BusinessException("unsupported " + field + ": " + value + ", expected " + supported);
         }
     }

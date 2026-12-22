@@ -3,9 +3,10 @@
 
 const CONFIRM_STATUS = ['PENDING', 'CONFIRMED', 'REJECTED']
 const EFFECTIVE_STATUS = ['ENABLE', 'DISABLE']
-const DATA_TYPE = ['double', 'int64', 'bool', 'string']
-const EVENT_LEVEL = ['LOW', 'MEDIUM', 'HIGH']
-const HANDLE_STATUS = ['UNHANDLED', 'PROCESSING', 'HANDLED']
+const DATA_TYPE = ['DOUBLE', 'INT64', 'BOOL', 'STRING']
+const EVENT_LEVEL = ['LOW', 'MEDIUM', 'HIGH', 'CRITICAL']
+const HANDLE_STATUS = ['UNHANDLED', 'PROCESSING', 'HANDLED', 'CLOSED']
+const TASK_STATUS = ['ENABLED', 'DISABLED', 'ERROR']
 const EVENT_TYPES = ['ANOMALY', 'WARNING', 'HISTORY_ANOMALY']
 const EVENT_TYPE_LABELS = {
   ANOMALY: '异常事件',
@@ -299,7 +300,7 @@ export const pages = {
       { name: 'slideStepMs', label: '滑动步长', type: 'number', unit: '毫秒' },
       { name: 'minimumPoints', label: '最小点数', type: 'number', unit: '点' },
       { name: 'constraintIds', label: '约束ID', type: 'refs', refType: 'constraint', hint: '从已有约束中选择，可多选' },
-      { name: 'status', label: '状态', type: 'select', options: EFFECTIVE_STATUS },
+      { name: 'status', label: '状态', type: 'select', options: TASK_STATUS },
     ],
     queryFields: [
       { name: 'projectId', label: '项目ID', type: 'text' },
@@ -310,7 +311,7 @@ export const pages = {
       idField: 'taskId',
       refType: 'anomalyTask',
       path: '/status',
-      fields: [{ name: 'status', label: '状态', type: 'select', options: EFFECTIVE_STATUS }],
+      fields: [{ name: 'status', label: '状态', type: 'select', options: TASK_STATUS }],
     },
     columns: [
       { key: 'taskId', label: '任务ID' },
@@ -338,11 +339,11 @@ export const pages = {
       { name: 'runIntervalSeconds', label: '定时运行周期', type: 'number', unit: '秒', hint: '正整数，留空使用默认调度' },
       { name: 'observationWindowMs', label: '观测窗口', type: 'number', unit: '毫秒' },
       { name: 'minimumPoints', label: '最小点数', type: 'number', unit: '点' },
-      { name: 'modelKey', label: '预测模型', type: 'select', required: true, options: ['AUTO', 'DLinear', 'PatchTST'], hint: '连续序列可指定模型，离散序列按数据类型自动选择' },
+      { name: 'modelKey', label: '预测模型', type: 'select', required: true, options: ['AUTO', 'DLINEAR', 'PATCHTST'], hint: '连续序列可指定模型，离散序列按数据类型自动选择' },
       { name: 'ruleSetInstances', label: '规则实例（规则组 / 实例）', type: 'refs', refType: 'ruleSetInstance', pairKeys: ['ruleSetId', 'ruleInstanceId'], allowCustom: false, full: true, hint: '从已有规则实例中多选；必须成对选择 ruleSetId + ruleInstanceId（显示为 规则组 / 实例）' },
       { name: 'constraintIds', label: '约束ID', type: 'refs', refType: 'constraint', hint: '兼容旧配置，可多选' },
       { name: 'warningRule', label: '危险等级', type: 'text', hint: '预留字段：预测预警当前固定 MEDIUM，P 端不会下发该字段' },
-      { name: 'status', label: '状态', type: 'select', options: EFFECTIVE_STATUS },
+      { name: 'status', label: '状态', type: 'select', options: TASK_STATUS },
     ],
     queryFields: [
       { name: 'projectId', label: '项目ID', type: 'text' },
@@ -353,7 +354,7 @@ export const pages = {
       idField: 'taskId',
       refType: 'forecastTask',
       path: '/status',
-      fields: [{ name: 'status', label: '状态', type: 'select', options: EFFECTIVE_STATUS }],
+      fields: [{ name: 'status', label: '状态', type: 'select', options: TASK_STATUS }],
     },
     columns: [
       { key: 'taskId', label: '任务ID' },
@@ -380,7 +381,7 @@ export const pages = {
       { name: 'eventId', label: '事件ID', type: 'text', hint: '创建时留空则自动生成' },
       { name: 'eventName', label: '事件名称', type: 'text', required: true },
       { name: 'eventType', label: '事件类型', type: 'select', options: EVENT_TYPES, required: true },
-      { name: 'eventSource', label: '事件来源', type: 'text', hint: '如 anomaly-detection' },
+      { name: 'eventSource', label: '事件来源', type: 'text', hint: '如 ANOMALY_DETECTION' },
       { name: 'taskId', label: '关联任务ID', type: 'ref', refType: 'task', hint: '从已有异常/预测任务中选择' },
       { name: 'relatedSequences', label: '关联序列', type: 'refs', refType: 'instance', full: true, hint: '从已有实例中选择，可多选' },
       { name: 'relatedRules', label: '关联规则（逗号分隔）', type: 'array' },

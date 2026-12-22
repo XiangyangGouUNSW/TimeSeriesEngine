@@ -63,6 +63,6 @@ public class TimeseriesManualTaskController {
         if (!ack.getAccepted()) {
             throw new BusinessException(ApiResult.ANALYSIS_CONFLICT, "任务无法执行，请检查任务是否存在且已启用", ack.getMessage());
         }
-        return ApiResult.success("analysis task queued", Map.of("taskId", ack.getTaskId(), "status", "queued"));
+        return ApiResult.success("analysis task queued", Map.of("taskId", ack.getTaskId(), "status", "QUEUED"));
     }
 }

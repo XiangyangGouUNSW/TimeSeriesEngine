@@ -38,7 +38,7 @@ class AccessController {
         var n = catalog.legacy(project);
         n.retain("projectId","dataSourceId","brokers","topic","groupId","offset",
                 "securityProtocol","saslMechanism","sourceTimeZone");
-        if (!n.has("offset")) n.put("offset","earliest");
+        if (!n.has("offset")) n.put("offset","EARLIEST");
         return ok(n);
     }
     @PutMapping("/kafka/task")

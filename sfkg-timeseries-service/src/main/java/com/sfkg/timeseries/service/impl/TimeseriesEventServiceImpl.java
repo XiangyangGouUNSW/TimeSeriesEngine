@@ -23,6 +23,8 @@ import com.sfkg.timeseries.cache.CachedTable;
 import com.sfkg.timeseries.cache.TimeseriesCacheManager;
 import com.sfkg.timeseries.cache.TimeseriesMemoryCache;
 import com.sfkg.timeseries.common.BusinessException;
+import com.sfkg.timeseries.common.EntityEnumNormalizer;
+import com.sfkg.timeseries.common.EnumValues;
 import com.sfkg.timeseries.auth.CurrentAuditUser;
 import com.sfkg.timeseries.common.ProjectIdValidator;
 import com.sfkg.timeseries.dto.EventQueryRequest;
@@ -39,10 +41,10 @@ import com.sfkg.timeseries.vo.EventListVO;
 @Service
 public class TimeseriesEventServiceImpl implements TimeseriesEventService {
 
-    private static final Set<String> EVENT_TYPES = Set.of("ANOMALY", "WARNING", "HISTORY_ANOMALY", "ALERT", "PREDICTION");
-    private static final Set<String> EVENT_LEVELS = Set.of("LOW", "MEDIUM", "HIGH", "CRITICAL");
-    private static final Set<String> CONFIRM_STATUSES = Set.of("PENDING", "CONFIRMED", "REJECTED");
-    private static final Set<String> HANDLE_STATUSES = Set.of("UNHANDLED", "PROCESSING", "HANDLED", "CLOSED");
+    private static final Set<String> EVENT_TYPES = EnumValues.EVENT_TYPES;
+    private static final Set<String> EVENT_LEVELS = EnumValues.EVENT_LEVELS;
+    private static final Set<String> CONFIRM_STATUSES = EnumValues.CONFIRM_STATUSES;
+    private static final Set<String> HANDLE_STATUSES = EnumValues.HANDLE_STATUSES;
 
     private final TimeseriesDataService dataService;
     private final TimeseriesEventMapper eventMapper;
@@ -95,6 +97,11 @@ public class TimeseriesEventServiceImpl implements TimeseriesEventService {
             throw new BusinessException("event request must not be null");
         }
         request.setProjectId(ProjectIdValidator.require(request.getProjectId()));
+        request.setEventType(EnumValues.eventType(request.getEventType()));
+        request.setEventSource(EnumValues.eventSource(request.getEventSource()));
+        request.setEventLevel(EnumValues.eventLevel(request.getEventLevel()));
+        request.setConfirmStatus(EnumValues.confirmStatus(request.getConfirmStatus()));
+        request.setHandleStatus(EnumValues.handleStatus(request.getHandleStatus()));
         if (request.getEventName() == null || request.getEventName().isBlank()) {
             throw new BusinessException("eventName must not be empty");
         }
@@ -156,6 +163,7 @@ public class TimeseriesEventServiceImpl implements TimeseriesEventService {
         if (entity == null) {
             return null;
         }
+        EntityEnumNormalizer.normalize(entity);
         entity.setProjectId(ProjectIdValidator.require(entity.getProjectId()));
         cacheManager.ensureTableLoaded(CachedTable.EVENT);
         String eventId = entity.getEventId() != null
@@ -244,10 +252,12 @@ public class TimeseriesEventServiceImpl implements TimeseriesEventService {
     private EventListVO toListVO(TimeseriesEvent entity) {
         EventListVO vo = new EventListVO();
         BeanUtils.copyProperties(entity, vo);
+        EntityEnumNormalizer.normalize(vo);
         return vo;
     }
 
     private EventDetailVO toDetailVO(TimeseriesEvent entity) {
+        EntityEnumNormalizer.normalize(entity);
         EventDetailVO vo = new EventDetailVO();
         vo.setEventId(entity.getEventId());
         vo.setProjectId(entity.getProjectId());
@@ -301,7 +311,7 @@ public class TimeseriesEventServiceImpl implements TimeseriesEventService {
         context.put("windowStartMs", start);
         context.put("windowEndMs", end);
         if (event.getForecastTimesMs() != null) {
-            context.put("curveEvidence", Map.of("source", "forecast", "timestampsMs",
+            context.put("curveEvidence", Map.of("source", "FORECAST", "timestampsMs",
                     event.getForecastTimesMs(), "values", event.getForecastValues()));
             return;
         }
@@ -312,9 +322,12 @@ public class TimeseriesEventServiceImpl implements TimeseriesEventService {
         query.setEndTime(LocalDateTime.ofInstant(Instant.ofEpochMilli(end), ServiceTime.ZONE_ID).plusNanos(1_000_000));
         try {
             List<TimeseriesDataPoint> points = dataService.queryHistoryData(query).getPoints();
-            context.put("curveEvidence", Map.of("source", "history", "points", points == null ? List.of() : points));
+            if (points != null) {
+                points.forEach(EntityEnumNormalizer::normalize);
+            }
+            context.put("curveEvidence", Map.of("source", "HISTORY", "points", points == null ? List.of() : points));
         } catch (RuntimeException ex) {
-            context.put("curveEvidence", Map.of("source", "history", "unavailable", true));
+            context.put("curveEvidence", Map.of("source", "HISTORY", "unavailable", true));
         }
     }
 
@@ -355,7 +368,7 @@ public class TimeseriesEventServiceImpl implements TimeseriesEventService {
     }
 
     private void validateEnum(String field, String value, Set<String> supported) {
-        if (value == null || !supported.contains(value.trim().toUpperCase())) {
+        if (value == null || !supported.contains(EnumValues.upper(value))) {
             throw new BusinessException("unsupported " + field + ": " + value + ", expected " + supported);
         }
     }

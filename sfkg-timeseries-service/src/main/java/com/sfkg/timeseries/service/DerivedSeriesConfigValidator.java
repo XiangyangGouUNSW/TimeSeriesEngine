@@ -3,6 +3,7 @@ package com.sfkg.timeseries.service;
 import com.sfkg.timeseries.cache.CachedTable;
 import com.sfkg.timeseries.cache.TimeseriesCacheManager;
 import com.sfkg.timeseries.cache.TimeseriesMemoryCache;
+import com.sfkg.timeseries.common.ApiResult;
 import com.sfkg.timeseries.common.BusinessException;
 import com.sfkg.timeseries.dto.DerivedSeriesConfigSaveRequest;
 import com.sfkg.timeseries.dto.DerivedSeriesConfigSaveRequest.DerivedBinaryExpressionDTO;
@@ -45,10 +46,12 @@ public class DerivedSeriesConfigValidator {
             }
             String id = item.getDerivedSequenceId().trim();
             if (!derivedIds.add(id)) {
-                throw new BusinessException("duplicate derivedSequenceId: " + id);
+                throw new BusinessException(ApiResult.DATA_CONFLICT, "派生序列标识重复",
+                        "duplicate derivedSequenceId: " + id);
             }
             if (memoryCache.getInstanceBySequenceId(projectId, id) != null) {
-                throw new BusinessException("derivedSequenceId conflicts with an instance sequence: " + id);
+                throw new BusinessException(ApiResult.DATA_CONFLICT, "派生序列标识与已有测点冲突",
+                        "derivedSequenceId conflicts with an instance sequence: " + id);
             }
             if ((item.getLinearCombination() == null) == (item.getExpression() == null)) {
                 throw new BusinessException("derived series must provide exactly one expression form: " + id);
@@ -136,7 +139,8 @@ public class DerivedSeriesConfigValidator {
         }
         TimeseriesInstanceConfig instance = memoryCache.getInstanceBySequenceId(projectId, normalized);
         if (instance == null) {
-            throw new BusinessException("derived source sequence not found: " + normalized);
+            throw new BusinessException(ApiResult.DATA_MISSING, "派生序列引用的源测点不存在或不属于当前项目",
+                    "derived source sequence not found: " + normalized);
         }
         String dataType = instance.getDataType();
         if (!"double".equalsIgnoreCase(dataType) && !"int64".equalsIgnoreCase(dataType)) {

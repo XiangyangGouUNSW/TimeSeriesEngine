@@ -47,6 +47,7 @@ class AccessCatalog {
             var n = (ObjectNode) JSON.readTree(file.toFile());
             if (n == null || (!configuredProject.isBlank() && !configuredProject.equals(n.path("projectId").asText())))
                 throw new Failure(503,"Kafka project mismatch");
+            AccessModels.normalizeLegacyNode(n);
             return n;
         } catch (IOException | ClassCastException e) { throw new Failure(503,"Invalid Kafka task file"); }
     }
@@ -99,7 +100,11 @@ class AccessCatalog {
             p.setString(1,project); p.setString(2,kind);
             if (id != null) p.setString(3,id);
             try (var rs = p.executeQuery()) {
-                while (rs.next()) rows.add(((ObjectNode)JSON.readTree(rs.getString(2))).put("id",rs.getString(1)));
+                while (rs.next()) {
+                    ObjectNode row = (ObjectNode) JSON.readTree(rs.getString(2));
+                    AccessModels.normalizeCatalogNode(kind, row);
+                    rows.add(row.put("id", rs.getString(1)));
+                }
             }
             return rows;
         } catch (SQLException | IOException e) { throw new Failure(503,"Cannot read catalog"); }

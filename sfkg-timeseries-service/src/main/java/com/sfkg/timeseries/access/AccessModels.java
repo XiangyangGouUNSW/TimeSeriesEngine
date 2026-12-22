@@ -1,6 +1,8 @@
 package com.sfkg.timeseries.access;
 
 import com.fasterxml.jackson.databind.*;
+import com.fasterxml.jackson.databind.node.ObjectNode;
+import com.sfkg.timeseries.common.EnumValues;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.time.ZoneId;
@@ -57,8 +59,10 @@ final class AccessModels {
                      long samplingIntervalMs, String graphAttributeName, String propertyIri) {
         Attribute {
             if (categoryId != null && categoryId.isBlank()) categoryId = null;
-            check(List.of("double","int64","bool","string").contains(text(dataType,"dataType")), "Invalid dataType");
-            check(List.of("CONTINUOUS","DISCRETE").contains(text(seriesKind,"seriesKind")), "Invalid seriesKind");
+            dataType = EnumValues.dataType(text(dataType, "dataType"));
+            seriesKind = EnumValues.seriesKind(text(seriesKind, "seriesKind"));
+            check(EnumValues.DATA_TYPES.contains(dataType), "Invalid dataType");
+            check(EnumValues.SERIES_KINDS.contains(seriesKind), "Invalid seriesKind");
             check(unit != null && samplingIntervalMs > 0, "Invalid unit or samplingIntervalMs");
         }
     }
@@ -69,7 +73,10 @@ final class AccessModels {
             if (ontologyObjectId == null || ontologyObjectId.isBlank()) ontologyObjectName = null;
             timestampColumn = timestampColumn == null ? "time" : text(timestampColumn,"timestampColumn");
             tags = tags == null ? Map.of() : tags;
-            check(tags.values().stream().allMatch(v -> v != null && List.of("double","int64","bool","string").contains(v)), "Invalid tag type");
+            Map<String,String> normalizedTags = new LinkedHashMap<>();
+            tags.forEach((tagName, type) -> normalizedTags.put(tagName, EnumValues.dataType(type)));
+            tags = normalizedTags;
+            check(tags.values().stream().allMatch(v -> v != null && EnumValues.DATA_TYPES.contains(v)), "Invalid tag type");
             check(attributes != null && !attributes.isEmpty() && !attributes.containsValue(null), "Missing attributes");
         }
     }
@@ -82,10 +89,10 @@ final class AccessModels {
         }
         boolean matches(Table table) {
             return tags.entrySet().stream().allMatch(e -> switch(table.tags.getOrDefault(e.getKey(),"")) {
-                case "bool" -> e.getValue() instanceof Boolean;
-                case "int64" -> e.getValue() instanceof Integer || e.getValue() instanceof Long;
-                case "double" -> e.getValue() instanceof Number;
-                case "string" -> e.getValue() instanceof String;
+                case "BOOL" -> e.getValue() instanceof Boolean;
+                case "INT64" -> e.getValue() instanceof Integer || e.getValue() instanceof Long;
+                case "DOUBLE" -> e.getValue() instanceof Number;
+                case "STRING" -> e.getValue() instanceof String;
                 default -> false;
             });
         }
@@ -100,10 +107,12 @@ final class AccessModels {
                 check(port > 0 && port <= 65535, "Invalid port");
             }
             text(topic,"topic"); text(groupId,"groupId");
-            offset = offset == null ? "earliest" : offset;
-            check(offset.equals("earliest") || offset.equals("latest"), "Invalid offset");
-            check("SASL_SSL".equals(securityProtocol) || "SASL_PLAINTEXT".equals(securityProtocol), "Invalid securityProtocol");
-            check("SCRAM-SHA-256".equals(saslMechanism) || "SCRAM-SHA-512".equals(saslMechanism), "Invalid saslMechanism");
+            offset = offset == null ? "EARLIEST" : EnumValues.offset(offset);
+            securityProtocol = EnumValues.securityProtocol(securityProtocol);
+            saslMechanism = EnumValues.saslMechanism(saslMechanism);
+            check(EnumValues.OFFSETS.contains(offset), "Invalid offset");
+            check(EnumValues.SECURITY_PROTOCOLS.contains(securityProtocol), "Invalid securityProtocol");
+            check(EnumValues.SASL_MECHANISMS.contains(saslMechanism), "Invalid saslMechanism");
         }
     }
     record Task(String dataSourceId, List<String> brokers, String topic, String groupId, String offset,
@@ -119,4 +128,70 @@ final class AccessModels {
         }
     }
     record RuntimeTask(String project, String id, Task task, Map<String,Table> products, long revision) {}
+
+    static void normalizeCatalogNode(String kind, ObjectNode node) {
+        if (node == null) {
+            return;
+        }
+        if (TABLE.equals(kind)) {
+            normalizeTableNode(node);
+        } else if (TASK.equals(kind)) {
+            normalizeTaskNode(node);
+        }
+    }
+
+    static void normalizeLegacyNode(ObjectNode node) {
+        if (node == null) {
+            return;
+        }
+        normalizeTaskNode(node);
+        JsonNode products = node.get("products");
+        if (products != null && products.isObject()) {
+            products.fields().forEachRemaining(entry -> {
+                if (entry.getValue() instanceof ObjectNode table) {
+                    normalizeTableNode(table);
+                }
+            });
+        }
+    }
+
+    private static void normalizeTableNode(ObjectNode node) {
+        if (node.get("attributes") instanceof ObjectNode attributes) {
+            attributes.fields().forEachRemaining(entry -> {
+                if (entry.getValue() instanceof ObjectNode attribute) {
+                    putUpperIfPresent(attribute, "dataType");
+                    putUpperIfPresent(attribute, "seriesKind");
+                }
+            });
+        }
+        if (node.get("tags") instanceof ObjectNode tags) {
+            List<String> names = new ArrayList<>();
+            tags.fieldNames().forEachRemaining(names::add);
+            for (String name : names) {
+                JsonNode value = tags.get(name);
+                if (value != null && value.isTextual()) {
+                    tags.put(name, EnumValues.dataType(value.asText()));
+                }
+            }
+        }
+    }
+
+    private static void normalizeTaskNode(ObjectNode node) {
+        if (node.has("offset") && node.get("offset").isTextual()) {
+            node.put("offset", EnumValues.offset(node.get("offset").asText()));
+        }
+        putUpperIfPresent(node, "securityProtocol");
+        putUpperIfPresent(node, "saslMechanism");
+    }
+
+    private static void putUpperIfPresent(ObjectNode node, String field) {
+        if (node.has(field) && node.get(field).isTextual()) {
+            String value = node.get(field).asText();
+            node.put(field, switch (field) {
+                case "dataType" -> EnumValues.dataType(value);
+                case "seriesKind" -> EnumValues.seriesKind(value);
+                default -> EnumValues.upper(value);
+            });
+        }
+    }
 }

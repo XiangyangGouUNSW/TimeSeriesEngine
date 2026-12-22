@@ -11,6 +11,7 @@ import com.sfkg.timeseries.cache.TimeseriesMemoryCache;
 import com.sfkg.timeseries.client.ForecastGrpcClient;
 import com.sfkg.timeseries.cache.CachedTable;
 import com.sfkg.timeseries.common.BusinessException;
+import com.sfkg.timeseries.common.EntityEnumNormalizer;
 import com.sfkg.timeseries.common.ProjectIdValidator;
 import com.sfkg.timeseries.dto.ForecastResultQueryRequest;
 import com.sfkg.timeseries.entity.TimeseriesEvent;
@@ -40,7 +41,9 @@ public class TimeseriesForecastResultServiceImpl implements TimeseriesForecastRe
     @Override
     public ForecastResultVO queryForecastResults(ForecastResultQueryRequest request) {
         validateQuery(request);
-        return forecastGrpcClient.queryForecastResult(request);
+        ForecastResultVO result = forecastGrpcClient.queryForecastResult(request);
+        EntityEnumNormalizer.normalize(result);
+        return result;
     }
 
     @Override
@@ -67,6 +70,7 @@ public class TimeseriesForecastResultServiceImpl implements TimeseriesForecastRe
         event.setTaskId(result != null ? result.getTaskId() : null);
         event.setConfirmStatus("PENDING");
         event.setHandleStatus("UNHANDLED");
+        EntityEnumNormalizer.normalize(event);
         LocalDateTime now = LocalDateTime.now();
         event.setCreateTime(now);
         event.setUpdateTime(now);
@@ -95,6 +99,7 @@ public class TimeseriesForecastResultServiceImpl implements TimeseriesForecastRe
         if (vo.getSequenceId() == null && event.getRelatedSequences() != null && !event.getRelatedSequences().isEmpty()) {
             vo.setSequenceId(event.getRelatedSequences().iterator().next());
         }
+        EntityEnumNormalizer.normalize(vo);
         return vo;
     }
 

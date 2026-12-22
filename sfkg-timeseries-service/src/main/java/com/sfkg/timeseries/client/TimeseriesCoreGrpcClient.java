@@ -727,10 +727,10 @@ public class TimeseriesCoreGrpcClient {
         if (p.hasValue()) {
             TimeseriesValue v = p.getValue();
             dp.setValueType(switch (v.getKindCase()) {
-                case DOUBLE_VALUE -> "double";
-                case INT64_VALUE -> "int64";
-                case BOOL_VALUE -> "bool";
-                case STRING_VALUE -> "string";
+                case DOUBLE_VALUE -> "DOUBLE";
+                case INT64_VALUE -> "INT64";
+                case BOOL_VALUE -> "BOOL";
+                case STRING_VALUE -> "STRING";
                 default -> null;
             });
             dp.setRawValue(switch (v.getKindCase()) {

@@ -11,6 +11,7 @@ import com.sfkg.timeseries.entity.TimeseriesInstanceConfig;
 import com.sfkg.timeseries.entity.TimeseriesRelation;
 import com.sfkg.timeseries.entity.TimeseriesProject;
 import com.sfkg.timeseries.entity.TimeseriesSyncLog;
+import com.sfkg.timeseries.common.EntityEnumNormalizer;
 import com.sfkg.timeseries.dataingest.DataIngestRecordLoader;
 import com.sfkg.timeseries.mapper.TimeseriesAnomalyResultMapper;
 import com.sfkg.timeseries.mapper.TimeseriesAnomalyTaskMapper;
@@ -127,8 +128,8 @@ public class TimeseriesCacheLoader {
 
     public List<TimeseriesInstanceConfig> loadInstanceConfigsFromGStore(
             String projectId, String databaseName) {
-        return dataIngestRecordLoader.load(
-                projectId, databaseName, CachedTable.INSTANCE_CONFIG.getTableName(), TimeseriesInstanceConfig.class);
+        return emptyIfNull(dataIngestRecordLoader.load(
+                projectId, databaseName, CachedTable.INSTANCE_CONFIG.getTableName(), TimeseriesInstanceConfig.class));
     }
 
     public void persistLocalInstanceConfigs(List<TimeseriesInstanceConfig> entities) {
@@ -139,8 +140,8 @@ public class TimeseriesCacheLoader {
     }
 
     public List<TimeseriesCategory> loadCategoriesFromGStore(String projectId, String databaseName) {
-        return dataIngestRecordLoader.load(
-                projectId, databaseName, CachedTable.CATEGORY.getTableName(), TimeseriesCategory.class);
+        return emptyIfNull(dataIngestRecordLoader.load(
+                projectId, databaseName, CachedTable.CATEGORY.getTableName(), TimeseriesCategory.class));
     }
 
     public void persistLocalCategories(List<TimeseriesCategory> entities) {
@@ -151,8 +152,8 @@ public class TimeseriesCacheLoader {
     }
 
     public List<TimeseriesConstraint> loadConstraintsFromGStore(String projectId, String databaseName) {
-        return dataIngestRecordLoader.load(
-                projectId, databaseName, CachedTable.CONSTRAINT.getTableName(), TimeseriesConstraint.class);
+        return emptyIfNull(dataIngestRecordLoader.load(
+                projectId, databaseName, CachedTable.CONSTRAINT.getTableName(), TimeseriesConstraint.class));
     }
 
     public void persistLocalConstraints(List<TimeseriesConstraint> entities) {
@@ -163,8 +164,8 @@ public class TimeseriesCacheLoader {
     }
 
     public List<TimeseriesRelation> loadRelationsFromGStore(String projectId, String databaseName) {
-        return dataIngestRecordLoader.load(
-                projectId, databaseName, CachedTable.RELATION.getTableName(), TimeseriesRelation.class);
+        return emptyIfNull(dataIngestRecordLoader.load(
+                projectId, databaseName, CachedTable.RELATION.getTableName(), TimeseriesRelation.class));
     }
 
     public void persistLocalRelations(List<TimeseriesRelation> entities) {
@@ -175,8 +176,8 @@ public class TimeseriesCacheLoader {
     }
 
     public List<TimeseriesEvent> loadEventsFromGStore(String projectId, String databaseName) {
-        return dataIngestRecordLoader.load(
-                projectId, databaseName, CachedTable.EVENT.getTableName(), TimeseriesEvent.class);
+        return emptyIfNull(dataIngestRecordLoader.load(
+                projectId, databaseName, CachedTable.EVENT.getTableName(), TimeseriesEvent.class));
     }
 
     public void persistLocalEvents(List<TimeseriesEvent> entities) {
@@ -187,8 +188,8 @@ public class TimeseriesCacheLoader {
     }
 
     public List<TimeseriesAnomalyTask> loadAnomalyTasksFromGStore(String projectId, String databaseName) {
-        return dataIngestRecordLoader.load(
-                projectId, databaseName, CachedTable.ANOMALY_TASK.getTableName(), TimeseriesAnomalyTask.class);
+        return emptyIfNull(dataIngestRecordLoader.load(
+                projectId, databaseName, CachedTable.ANOMALY_TASK.getTableName(), TimeseriesAnomalyTask.class));
     }
 
     public void persistLocalAnomalyTasks(List<TimeseriesAnomalyTask> entities) {
@@ -199,8 +200,8 @@ public class TimeseriesCacheLoader {
     }
 
     public List<TimeseriesForecastTask> loadForecastTasksFromGStore(String projectId, String databaseName) {
-        return dataIngestRecordLoader.load(
-                projectId, databaseName, CachedTable.FORECAST_TASK.getTableName(), TimeseriesForecastTask.class);
+        return emptyIfNull(dataIngestRecordLoader.load(
+                projectId, databaseName, CachedTable.FORECAST_TASK.getTableName(), TimeseriesForecastTask.class));
     }
 
     public void persistLocalForecastTasks(List<TimeseriesForecastTask> entities) {
@@ -211,6 +212,8 @@ public class TimeseriesCacheLoader {
     }
 
     private <T> List<T> emptyIfNull(List<T> records) {
-        return records == null ? List.of() : records;
+        List<T> result = records == null ? List.of() : records;
+        result.forEach(EntityEnumNormalizer::normalize);
+        return result;
     }
 }

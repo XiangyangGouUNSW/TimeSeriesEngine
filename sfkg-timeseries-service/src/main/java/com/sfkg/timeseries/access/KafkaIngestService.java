@@ -49,20 +49,21 @@ class KafkaIngestService {
     }
     static IngestPointDTO point(String type, JsonNode v) {
         var p = new IngestPointDTO();
+        type = com.sfkg.timeseries.common.EnumValues.dataType(type);
         try {
             switch(type) {
-                case "double" -> {
+                case "DOUBLE" -> {
                     check(v.isNumber() || v.isTextual(),"Expected double");
                     double n = Double.parseDouble(v.asText());
                     check(Double.isFinite(n),"Nonfinite number");
                     p.setDoubleValue(n);
                 }
-                case "int64" -> {
+                case "INT64" -> {
                     check(v.isIntegralNumber() || v.isTextual(),"Expected int64");
                     p.setInt64Value(Long.parseLong(v.asText()));
                 }
-                case "string" -> { check(v.isTextual(),"Expected string"); p.setStringValue(v.asText()); }
-                case "bool" -> { check(v.isBoolean(),"Expected bool"); p.setBoolValue(v.asBoolean()); }
+                case "STRING" -> { check(v.isTextual(),"Expected string"); p.setStringValue(v.asText()); }
+                case "BOOL" -> { check(v.isBoolean(),"Expected bool"); p.setBoolValue(v.asBoolean()); }
                 default -> throw new Failure(422,"Unsupported data type");
             }
         } catch (NumberFormatException e) { throw new Failure(422,"Invalid value for " + type); }

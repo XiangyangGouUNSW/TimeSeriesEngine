@@ -16,6 +16,8 @@ import com.sfkg.timeseries.cache.TimeseriesMemoryCache;
 import com.sfkg.timeseries.client.ForecastGrpcClient;
 import com.sfkg.timeseries.common.BusinessException;
 import com.sfkg.timeseries.common.DownstreamSyncValidator;
+import com.sfkg.timeseries.common.EntityEnumNormalizer;
+import com.sfkg.timeseries.common.EnumValues;
 import com.sfkg.timeseries.auth.CurrentAuditUser;
 import com.sfkg.timeseries.common.ProjectIdValidator;
 import com.sfkg.timeseries.common.SemanticId;
@@ -84,6 +86,7 @@ public class TimeseriesForecastTaskServiceImpl implements TimeseriesForecastTask
         request.setProjectId(ProjectIdValidator.require(request.getProjectId()));
         requireTaskName(request.getTaskName());
         request.setStatus(normalizeTaskStatus(request.getStatus()));
+        request.setModelKey(EnumValues.modelKey(request.getModelKey()));
         validateForecastObjects(request);
         validateForecastHorizon(request.getForecastHorizon());
         cacheManager.ensureTableLoaded(CachedTable.FORECAST_TASK);
@@ -407,6 +410,7 @@ public class TimeseriesForecastTaskServiceImpl implements TimeseriesForecastTask
     private ForecastTaskVO toVO(TimeseriesForecastTask entity) {
         ForecastTaskVO vo = new ForecastTaskVO();
         BeanUtils.copyProperties(entity, vo);
+        EntityEnumNormalizer.normalize(vo);
         return vo;
     }
 

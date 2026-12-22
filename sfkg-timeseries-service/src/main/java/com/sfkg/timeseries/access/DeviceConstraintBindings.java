@@ -24,7 +24,7 @@ public class DeviceConstraintBindings {
             var table = AccessCatalog.decode(catalog.get(request.getProjectId(), TABLE,request.getProductKey()),Table.class);
             for (String key : mapping.values()) {
                 var a = table.attributes().get(key);
-                if (a == null || !Set.of("double","int64").contains(a.dataType()))
+                if (a == null || !Set.of("DOUBLE","INT64").contains(a.dataType()))
                     throw new BusinessException("Expected numeric property in " + request.getProductKey() + ": " + key);
             }
         } catch (Failure e) { throw new BusinessException(e.getMessage()); }

@@ -24,6 +24,8 @@ import com.sfkg.timeseries.client.AnomalyGrpcClient;
 import com.sfkg.timeseries.client.ForecastGrpcClient;
 import com.sfkg.timeseries.client.TimeseriesCoreGrpcClient;
 import com.sfkg.timeseries.common.BusinessException;
+import com.sfkg.timeseries.common.EntityEnumNormalizer;
+import com.sfkg.timeseries.common.EnumValues;
 import com.sfkg.timeseries.auth.CurrentAuditUser;
 import com.sfkg.timeseries.common.ProjectIdValidator;
 import com.sfkg.timeseries.common.SemanticId;
@@ -132,15 +134,22 @@ public class TimeseriesSemanticServiceImpl implements TimeseriesSemanticService 
             throw new BusinessException("category request must not be null");
         }
         request.setProjectId(ProjectIdValidator.require(request.getProjectId()));
+        request.setDataType(EnumValues.dataType(request.getDataType()));
+        request.setConfirmStatus(EnumValues.confirmStatus(request.getConfirmStatus()));
         if (request.getCategoryName() == null || request.getCategoryName().isBlank()) {
             throw new BusinessException("categoryName must not be empty");
         }
         if (request.getDataType() == null || request.getDataType().isBlank()) {
             throw new BusinessException("dataType must not be empty");
         }
-        if (!VALID_DATA_TYPES.contains(request.getDataType().trim().toLowerCase())) {
+        if (!VALID_DATA_TYPES.contains(request.getDataType())) {
             throw new BusinessException("unsupported dataType: " + request.getDataType()
-                    + " (expected double/int64/bool/string)");
+                    + " (expected DOUBLE/INT64/BOOL/STRING)");
+        }
+        if (request.getConfirmStatus() != null && !request.getConfirmStatus().isBlank()
+                && !EnumValues.CONFIRM_STATUSES.contains(request.getConfirmStatus())) {
+            throw new BusinessException("unsupported confirmStatus: " + request.getConfirmStatus()
+                    + ", expected " + EnumValues.CONFIRM_STATUSES);
         }
         cacheManager.ensureTableLoaded(CachedTable.CATEGORY);
         String categoryId = request.getCategoryId() == null
@@ -180,6 +189,12 @@ public class TimeseriesSemanticServiceImpl implements TimeseriesSemanticService 
             throw new BusinessException(ApiResult.DATA_INVALID, "请提供待更新配置的 ID");
         }
         request.setProjectId(ProjectIdValidator.require(request.getProjectId()));
+        request.setConfirmStatus(EnumValues.confirmStatus(request.getConfirmStatus()));
+        if (request.getConfirmStatus() != null && !request.getConfirmStatus().isBlank()
+                && !EnumValues.CONFIRM_STATUSES.contains(request.getConfirmStatus())) {
+            throw new BusinessException("unsupported confirmStatus: " + request.getConfirmStatus()
+                    + ", expected " + EnumValues.CONFIRM_STATUSES);
+        }
         cacheManager.ensureTableLoaded(CachedTable.CATEGORY);
         String user = CurrentAuditUser.username();
         TimeseriesCategory entity = memoryCache.computeCategory(
@@ -315,6 +330,9 @@ public class TimeseriesSemanticServiceImpl implements TimeseriesSemanticService 
             member.setProductKey(request.getProductKey());
             member.setProjectId(projectId);
             member.setRuleSetId(ruleSetId);
+            member.setEffectiveStatus(EnumValues.effectiveStatus(member.getEffectiveStatus()));
+            member.setConfirmStatus(EnumValues.confirmStatus(member.getConfirmStatus()));
+            validateConstraintStatus(member.getEffectiveStatus(), member.getConfirmStatus());
             validateOrGroupId(member.getOrGroupId());
             validateConstraintExpression(member.getConstraintExpression());
             validateBinding(member);
@@ -334,7 +352,8 @@ public class TimeseriesSemanticServiceImpl implements TimeseriesSemanticService 
             TimeseriesConstraint probe = toConstraintEntity(member, baseId, projectId, user);
             if (member.getProductKey() != null) {
                 if (!seenIds.add(baseId) || memoryCache.getConstraint(projectId,baseId).isPresent())
-                    throw new BusinessException("duplicate constraint: " + baseId);
+                    throw new BusinessException(ApiResult.DATA_CONFLICT, "约束已存在",
+                            "duplicate constraint: " + baseId);
                 probe.setRuleInstanceId("product:" + member.getProductKey());
                 entities.add(probe);
                 createdIds.add(baseId);
@@ -348,7 +367,8 @@ public class TimeseriesSemanticServiceImpl implements TimeseriesSemanticService 
             for (ExpandedConstraintRule rule : rules) {
                 String constraintId = materialize ? rule.constraintId() : baseId;
                 if (!seenIds.add(constraintId)) {
-                    throw new BusinessException("duplicate constraint in batch: " + constraintId);
+                    throw new BusinessException(ApiResult.DATA_CONFLICT, "约束已存在",
+                            "duplicate constraint in batch: " + constraintId);
                 }
                 if (memoryCache.getConstraint(projectId, constraintId).isPresent()) {
                     throw new BusinessException(ApiResult.DATA_CONFLICT, "约束已存在", "constraint already exists: " + constraintId);
@@ -465,6 +485,16 @@ public class TimeseriesSemanticServiceImpl implements TimeseriesSemanticService 
             throw new BusinessException("constraint request must not be null");
         }
         request.setProjectId(ProjectIdValidator.require(request.getProjectId()));
+        request.setEffectiveStatus(EnumValues.effectiveStatus(request.getEffectiveStatus()));
+        request.setConfirmStatus(EnumValues.confirmStatus(request.getConfirmStatus()));
+        validateConstraintStatus(request.getEffectiveStatus(), request.getConfirmStatus());
+        if (request.getTerms() != null) {
+            request.getTerms().forEach(term -> {
+                if (term != null) {
+                    term.setAggregation(EnumValues.aggregation(term.getAggregation()));
+                }
+            });
+        }
         validateConstraintExpression(request.getConstraintExpression());
         validateBinding(request);
         if (request.getTerms() == null || request.getTerms().isEmpty()) {
@@ -547,6 +577,9 @@ public class TimeseriesSemanticServiceImpl implements TimeseriesSemanticService 
             return;
         }
         request.setProjectId(ProjectIdValidator.require(request.getProjectId()));
+        request.setConfirmStatus(EnumValues.confirmStatus(request.getConfirmStatus()));
+        request.setEffectiveStatus(EnumValues.effectiveStatus(request.getEffectiveStatus()));
+        validateConstraintStatus(request.getEffectiveStatus(), request.getConfirmStatus());
         if (request.getRuleSetId() != null && !request.getRuleSetId().isBlank()) {
             updateRuleSetStatus(request);
             return;
@@ -723,6 +756,9 @@ public class TimeseriesSemanticServiceImpl implements TimeseriesSemanticService 
             throw new BusinessException(ApiResult.DATA_INVALID, "请提供待更新配置的 ID");
         }
         request.setProjectId(ProjectIdValidator.require(request.getProjectId()));
+        request.setConfirmStatus(EnumValues.confirmStatus(request.getConfirmStatus()));
+        request.setEffectiveStatus(EnumValues.effectiveStatus(request.getEffectiveStatus()));
+        validateConstraintStatus(request.getEffectiveStatus(), request.getConfirmStatus());
         cacheManager.ensureTableLoaded(CachedTable.RELATION);
         String user = CurrentAuditUser.username();
         TimeseriesRelation entity = memoryCache.computeRelation(
@@ -766,16 +802,21 @@ public class TimeseriesSemanticServiceImpl implements TimeseriesSemanticService 
         updateRelationStatus(request);
     }
 
-    private static final Set<String> VALID_RELATION_TYPES = Set.of("CAUSE", "CAUSAL", "CORRELATION", "ASSOCIATION");
+    private static final Set<String> VALID_RELATION_TYPES = EnumValues.RELATION_TYPES;
 
-    private static final Set<String> VALID_DATA_TYPES = Set.of("double", "int64", "bool", "string");
+    private static final Set<String> VALID_DATA_TYPES = EnumValues.DATA_TYPES;
 
-    private static final Set<String> VALID_CONSTRAINT_AGGREGATIONS = Set.of(
-            "SAMPLE", "AVERAGE", "MAXIMUM", "MINIMUM", "RATE", "COUNT", "LATEST");
+    private static final Set<String> VALID_CONSTRAINT_AGGREGATIONS = EnumValues.AGGREGATIONS;
 
     /** 校验每个 term 的聚合方式；空值允许（同步时回退到 SAMPLE）。 */
     private void validateConstraintTerms(List<ConstraintSaveRequest.ConstraintTermDTO> terms) {
         for (ConstraintSaveRequest.ConstraintTermDTO term : terms) {
+            if (term == null) {
+                throw new BusinessException("constraint term must not be null");
+            }
+            if (term.getAggregation() != null && !term.getAggregation().isBlank()) {
+                term.setAggregation(EnumValues.aggregation(term.getAggregation()));
+            }
             if (term.getVariable() == null || term.getVariable().isBlank()) {
                 throw new BusinessException("constraint term variable must not be empty");
             }
@@ -816,6 +857,19 @@ public class TimeseriesSemanticServiceImpl implements TimeseriesSemanticService 
                     + rules.size() + ": " + constraint.getConstraintId());
         }
         return deviceToken(constraint.getProjectId(), rules.get(0));
+    }
+
+    private void validateConstraintStatus(String effectiveStatus, String confirmStatus) {
+        if (effectiveStatus != null && !effectiveStatus.isBlank()
+                && !EnumValues.EFFECTIVE_STATUSES.contains(effectiveStatus)) {
+            throw new BusinessException("unsupported effectiveStatus: " + effectiveStatus
+                    + ", expected " + EnumValues.EFFECTIVE_STATUSES);
+        }
+        if (confirmStatus != null && !confirmStatus.isBlank()
+                && !EnumValues.CONFIRM_STATUSES.contains(confirmStatus)) {
+            throw new BusinessException("unsupported confirmStatus: " + confirmStatus
+                    + ", expected " + EnumValues.CONFIRM_STATUSES);
+        }
     }
 
     private void validateIdentifierToken(String field, String value) {
@@ -886,6 +940,10 @@ public class TimeseriesSemanticServiceImpl implements TimeseriesSemanticService 
             throw new BusinessException("relation config must not be null");
         }
         request.setProjectId(ProjectIdValidator.require(request.getProjectId()));
+        request.setRelationType(EnumValues.relationType(request.getRelationType()));
+        request.setEffectiveStatus(EnumValues.effectiveStatus(request.getEffectiveStatus()));
+        request.setConfirmStatus(EnumValues.confirmStatus(request.getConfirmStatus()));
+        validateConstraintStatus(request.getEffectiveStatus(), request.getConfirmStatus());
         if (request.getSourceSequences() == null || request.getSourceSequences().isEmpty()) {
             throw new BusinessException("sourceSequences must not be empty");
         }
@@ -998,18 +1056,21 @@ public class TimeseriesSemanticServiceImpl implements TimeseriesSemanticService 
     private CategoryVO toCategoryVO(TimeseriesCategory entity) {
         CategoryVO vo = new CategoryVO();
         BeanUtils.copyProperties(entity, vo);
+        EntityEnumNormalizer.normalize(vo);
         return vo;
     }
 
     private ConstraintVO toConstraintVO(TimeseriesConstraint entity) {
         ConstraintVO vo = new ConstraintVO();
         BeanUtils.copyProperties(entity, vo);
+        EntityEnumNormalizer.normalize(vo);
         return vo;
     }
 
     private RelationVO toRelationVO(TimeseriesRelation entity) {
         RelationVO vo = new RelationVO();
         BeanUtils.copyProperties(entity, vo);
+        EntityEnumNormalizer.normalize(vo);
         return vo;
     }
 

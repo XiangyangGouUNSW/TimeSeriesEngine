@@ -88,7 +88,7 @@ public class ForecastGrpcClient {
             configBuilder.setMinimumPoints(task.getMinimumPoints());
         }
         if (task.getModelKey() != null) {
-            configBuilder.setModelKey(task.getModelKey());
+            configBuilder.setModelKey(toDownstreamModelKey(task.getModelKey()));
         }
         configBuilder.setSemanticContext(contextResolver.resolveForecastContext(task));
 
@@ -114,6 +114,14 @@ public class ForecastGrpcClient {
         } catch (RuntimeException e) {
             throw e;
         }
+    }
+
+    private static String toDownstreamModelKey(String modelKey) {
+        return switch (com.sfkg.timeseries.common.EnumValues.modelKey(modelKey)) {
+            case "DLINEAR" -> "DLinear";
+            case "PATCHTST" -> "PatchTST";
+            default -> modelKey;
+        };
     }
 
     public SyncResult updateForecastTaskStatus(String taskId, String status) {

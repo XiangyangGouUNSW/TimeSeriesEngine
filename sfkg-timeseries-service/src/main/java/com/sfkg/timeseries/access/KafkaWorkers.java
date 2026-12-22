@@ -90,7 +90,7 @@ class KafkaWorkers {
         p.put("sasl.mechanism",t.saslMechanism());
         p.put("sasl.jaas.config","org.apache.kafka.common.security.scram.ScramLoginModule required username="
                 + JSON.writeValueAsString(t.groupId()) + " password=" + JSON.writeValueAsString(password) + ";");
-        p.put("auto.offset.reset",t.offset());
+        p.put("auto.offset.reset",t.offset() == null ? "earliest" : t.offset().toLowerCase(java.util.Locale.ROOT));
         p.put("enable.auto.commit","false");
         p.put("max.poll.records","1");
         p.put("max.poll.interval.ms","900000");

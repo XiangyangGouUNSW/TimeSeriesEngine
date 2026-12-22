@@ -6,18 +6,18 @@ import { toastError } from '../composables/toast'
 
 const props = defineProps({ table: Object, categories: Array })
 const emit = defineEmits(['close','save'])
-const blank = () => ({ key:'', categoryId:'', dataType:'double', seriesKind:'CONTINUOUS', samplingIntervalMs:1000, unit:'', graphAttributeName:'' })
+const blank = () => ({ key:'', categoryId:'', dataType:'DOUBLE', seriesKind:'CONTINUOUS', samplingIntervalMs:1000, unit:'', graphAttributeName:'' })
 const { children, displayName, attributes, tags, ...fields } = props.table
 const form = ref({ timestampColumn:'time', ...fields })
 const attrs = ref(attributes ? Object.entries(attributes).map(([key,v]) => ({ key,...v })) : [blank()])
 const labels = ref(Object.entries(tags || {}).map(([key,type]) => ({ key,type })))
-const types = ['double','int64','string','bool']
+const types = ['DOUBLE','INT64','STRING','BOOL']
 function categoryChanged(a) {
   const category = props.categories.find(c => c.categoryId === a.categoryId)
   if (!category) return
   a.dataType = category.dataType
   a.unit = category.defaultUnit || ''
-  a.seriesKind = ['bool','string'].includes(a.dataType) ? 'DISCRETE' : 'CONTINUOUS'
+  a.seriesKind = ['BOOL','STRING'].includes(a.dataType) ? 'DISCRETE' : 'CONTINUOUS'
 }
 function submit() {
   const { id,...body } = form.value
@@ -67,7 +67,7 @@ function submit() {
         <label>类型<select v-model="l.type"><option v-for="t in types" :key="t">{{ t }}</option></select></label>
         <button type="button" class="danger" @click="labels.splice(i,1)"><Trash2 />移除标签</button>
       </div>
-      <button type="button" @click="labels.push({key:'',type:'string'})"><Plus />添加标签</button>
+      <button type="button" @click="labels.push({key:'',type:'STRING'})"><Plus />添加标签</button>
       <footer><button type="button" @click="emit('close')">取消</button><button class="primary">保存超级表</button></footer>
     </form>
   </AccessPanel>

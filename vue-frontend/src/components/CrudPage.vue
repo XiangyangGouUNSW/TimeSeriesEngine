@@ -152,7 +152,7 @@ if (props.config.batchNamed) {
   http.get('/api/timeseries/super-tables').then(r => {
     products.value = r.data.map(t => ({
       key: t.id, name: t.name,
-      attributes: Object.entries(t.attributes).filter(([,a]) => ['double','int64'].includes(a.dataType))
+      attributes: Object.entries(t.attributes).filter(([,a]) => ['DOUBLE','INT64'].includes(a.dataType))
         .map(([key,a]) => ({ value:key, label:key + (a.unit ? ' (' + a.unit + ')' : '') })),
     }))
   }).catch(e => toastError(e.message))

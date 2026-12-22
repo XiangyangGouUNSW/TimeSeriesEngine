@@ -2,6 +2,7 @@ package com.sfkg.timeseries.service.impl;
 
 import com.sfkg.timeseries.common.ApiResult;
 import com.sfkg.timeseries.common.BusinessException;
+import com.sfkg.timeseries.common.EnumValues;
 import java.util.LinkedHashMap;
 import java.util.Map;
 
@@ -95,8 +96,12 @@ public class TimeseriesDecisionServiceImpl implements TimeseriesDecisionService 
         if (request == null || request.getEventId() == null || request.getEventId().isBlank()) {
             throw new BusinessException(ApiResult.ANALYSIS_INVALID, "请提供事件 ID");
         }
-        request.setProjectId(ProjectIdValidator.require(request.getProjectId()));
-        cacheManager.ensureTableLoaded(CachedTable.EVENT);
+        request.setProjectId(ProjectIdValidator.require(request.getProjectId()));        request.setHandleStatus(EnumValues.handleStatus(request.getHandleStatus()));
+        if (request.getHandleStatus() != null && !request.getHandleStatus().isBlank()
+                && !EnumValues.HANDLE_STATUSES.contains(request.getHandleStatus())) {
+            throw new BusinessException(ApiResult.ANALYSIS_INVALID,
+                    "不支持的处置状态，可选值：" + EnumValues.HANDLE_STATUSES);
+        }        cacheManager.ensureTableLoaded(CachedTable.EVENT);
         TimeseriesEvent entity = memoryCache.computeEvent(request.getProjectId(), request.getEventId(), existing -> {
             if (existing == null) throw new BusinessException(ApiResult.ANALYSIS_MISSING, "事件不存在");
             TimeseriesEvent e = existing;

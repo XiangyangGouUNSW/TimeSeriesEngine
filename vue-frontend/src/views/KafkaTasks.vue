@@ -18,7 +18,7 @@ const visible = computed(() => tasks.value.filter(t => (!status.value || status.
 function edit(t) {
   editing.value = !!t
   form.value = t ? {...t, brokers:t.brokers.join(', '), productKeys:[...t.productKeys]} :
-    { id:'',dataSourceId:'',topic:'',brokers:'',groupId:'',offset:'earliest',sourceTimeZone:'Asia/Shanghai',
+    { id:'',dataSourceId:'',topic:'',brokers:'',groupId:'',offset:'EARLIEST',sourceTimeZone:'Asia/Shanghai',
       securityProtocol:'SASL_SSL',saslMechanism:'SCRAM-SHA-256',enabled:true,productKeys:[] }
 }
 function connection() {
@@ -47,7 +47,7 @@ function simulate(t) {
   if (!table) return toastError('找不到对应超级表')
   const properties = Object.entries(table.attributes).map(([k,v])=>({
     'device.prop.key':k,'device.prop.ts':new Date().toISOString(),
-    'device.prop.value':{double:1.5,int64:1,string:'sample',bool:true}[v.dataType],
+      'device.prop.value':{DOUBLE:1.5,INT64:1,STRING:'sample',BOOL:true}[v.dataType],
   }))
   test.value = { id:t.id, body: JSON.stringify({productKey:table.id,deviceKey:'test-01',deviceName:'测试设备',properties},null,2) }
 }
@@ -97,7 +97,7 @@ function send() {
           <label style="grid-column:1/-1">Broker 地址（英文逗号分隔）<input v-model="form.brokers" placeholder="broker.example.com:9093" required /></label>
           <label>安全协议<select v-model="form.securityProtocol"><option>SASL_SSL</option><option>SASL_PLAINTEXT</option></select></label>
           <label>认证机制<select v-model="form.saslMechanism"><option>SCRAM-SHA-256</option><option>SCRAM-SHA-512</option></select></label>
-          <label>起始偏移<select v-model="form.offset"><option value="earliest">最早</option><option value="latest">最新</option></select></label>
+          <label>起始偏移<select v-model="form.offset"><option value="EARLIEST">最早</option><option value="LATEST">最新</option></select></label>
           <label>数据源时区<input required v-model.trim="form.sourceTimeZone" /></label>
         </div>
         <h4>关联超级表</h4>
