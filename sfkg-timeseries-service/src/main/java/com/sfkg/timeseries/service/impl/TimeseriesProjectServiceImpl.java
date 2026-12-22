@@ -1,5 +1,6 @@
 package com.sfkg.timeseries.service.impl;
 
+import com.sfkg.timeseries.common.ApiResult;
 import com.sfkg.timeseries.cache.TimeseriesProjectRegistry;
 import com.sfkg.timeseries.common.BusinessException;
 import com.sfkg.timeseries.common.ProjectIdValidator;
@@ -35,7 +36,7 @@ public class TimeseriesProjectServiceImpl implements TimeseriesProjectService {
         }
         String projectId = ProjectIdValidator.require(request.getProjectId());
         if (projectMapper.selectByProjectId(projectId) != null) {
-            throw new BusinessException("project already exists: " + projectId);
+            throw new BusinessException(ApiResult.PROJECT_CONFLICT, "项目已存在", "project already exists: " + projectId);
         }
 
         LocalDateTime now = LocalDateTime.now();

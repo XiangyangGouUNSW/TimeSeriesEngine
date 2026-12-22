@@ -1,5 +1,6 @@
 package com.sfkg.timeseries.service.impl;
 
+import com.sfkg.timeseries.common.ApiResult;
 import com.sfkg.timeseries.cache.CachedTable;
 import com.sfkg.timeseries.cache.TimeseriesCacheManager;
 import com.sfkg.timeseries.cache.TimeseriesMemoryCache;
@@ -107,7 +108,7 @@ public class TimeseriesStatisticsServiceImpl implements TimeseriesStatisticsServ
             }
             TimeseriesRelation relation = memoryCache.getRelation(request.getProjectId(), relationId).orElse(null);
             if (relation == null) {
-                throw new BusinessException("statistics: relation not found: " + relationId);
+                throw new BusinessException(ApiResult.DATA_MISSING, "关联资源不存在或不属于当前项目", "statistics: relation not found: " + relationId);
             }
             expanded.addAll(coreGrpcClient.resolveExpandedRelationIds(
                     relation, sequenceIds, request.getDependentSequenceId()));

@@ -1,5 +1,6 @@
 package com.sfkg.timeseries.service.impl;
 
+import com.sfkg.timeseries.common.ApiResult;
 import java.time.LocalDateTime;
 import java.util.List;
 import java.util.Objects;
@@ -58,13 +59,13 @@ public class TimeseriesForecastTaskServiceImpl implements TimeseriesForecastTask
         cacheManager.ensureTableLoaded(CachedTable.FORECAST_TASK);
         if (request.getTaskName() != null && memoryCache.listForecastTasks(request.getProjectId()).stream()
                 .anyMatch(item -> request.getTaskName().equalsIgnoreCase(item.getTaskName()))) {
-            throw new BusinessException("forecast taskName already exists: " + request.getTaskName());
+            throw new BusinessException(ApiResult.ANALYSIS_CONFLICT, "预测任务已存在", "forecast taskName already exists: " + request.getTaskName());
         }
         String taskId = request != null ? request.getTaskId() : null;
         if (taskId != null) {
             cacheManager.ensureTableLoaded(CachedTable.FORECAST_TASK);
             if (memoryCache.getForecastTask(request.getProjectId(), taskId).isPresent()) {
-                throw new BusinessException("forecast task already exists: " + taskId);
+                throw new BusinessException(ApiResult.ANALYSIS_CONFLICT, "预测任务已存在", "forecast task already exists: " + taskId);
             }
         }
         return doSaveForecastTask(request);
@@ -155,7 +156,7 @@ public class TimeseriesForecastTaskServiceImpl implements TimeseriesForecastTask
         TimeseriesForecastTask previous = snapshotTask(memoryCache
                 .getForecastTask(request.getProjectId(), request.getTaskId()).orElse(null));
         if (previous == null) {
-            throw new BusinessException("forecast task not found: " + request.getTaskId());
+            throw new BusinessException(ApiResult.ANALYSIS_MISSING, "预测任务不存在或不属于当前项目", "forecast task not found: " + request.getTaskId());
         }
         String user = CurrentAuditUser.username();
         TimeseriesForecastTask entity = memoryCache.computeForecastTask(
@@ -206,14 +207,14 @@ public class TimeseriesForecastTaskServiceImpl implements TimeseriesForecastTask
         for (String seqId : targetSet) {
             TimeseriesInstanceConfig instance = memoryCache.getInstanceBySequenceId(request.getProjectId(), seqId);
             if (instance == null) {
-                throw new BusinessException("forecast target sequence not found: " + seqId);
+                throw new BusinessException(ApiResult.ANALYSIS_MISSING, "预测任务不存在或不属于当前项目", "forecast target sequence not found: " + seqId);
             }
         }
         if (request.getFeatureSequenceIds() != null) {
             requireUniqueIdentifiers(request.getFeatureSequenceIds(), "featureSequenceIds");
             for (String featId : request.getFeatureSequenceIds()) {
                 if (featId != null && memoryCache.getInstanceBySequenceId(request.getProjectId(), featId) == null) {
-                    throw new BusinessException("feature sequence not found: " + featId);
+                    throw new BusinessException(ApiResult.ANALYSIS_MISSING, "关联资源不存在或不属于当前项目", "feature sequence not found: " + featId);
                 }
                 if (featId != null && targetSet.contains(featId)) {
                     throw new BusinessException("feature sequence cannot be same as forecast target: " + featId);
@@ -226,7 +227,7 @@ public class TimeseriesForecastTaskServiceImpl implements TimeseriesForecastTask
             for (String constraintId : request.getConstraintIds()) {
                 TimeseriesConstraint constraint = memoryCache.getConstraint(request.getProjectId(), constraintId).orElse(null);
                 if (constraint == null) {
-                    throw new BusinessException("constraint not found: " + constraintId);
+                    throw new BusinessException(ApiResult.ANALYSIS_MISSING, "约束不存在或不属于当前项目", "constraint not found: " + constraintId);
                 }
                 if (!isConstraintActive(constraint)) {
                     throw new BusinessException("constraint not active: " + constraintId);
@@ -245,7 +246,7 @@ public class TimeseriesForecastTaskServiceImpl implements TimeseriesForecastTask
                 boolean exists = projectConstraints.stream().anyMatch(c -> RuleInstanceMatcher.matches(
                         memoryCache, c, ref.getRuleSetId(), ref.getRuleInstanceId()));
                 if (!exists) {
-                    throw new BusinessException("rule set instance not found: "
+                    throw new BusinessException(ApiResult.ANALYSIS_MISSING, "规则组实例不存在或不属于当前项目", "rule set instance not found: "
                             + ref.getRuleSetId() + "/" + RuleInstanceMatcher.normalize(ref.getRuleInstanceId()));
                 }
             }
@@ -337,7 +338,7 @@ public class TimeseriesForecastTaskServiceImpl implements TimeseriesForecastTask
                 .anyMatch(item -> !Objects.equals(taskId, item.getTaskId())
                         && taskName.equalsIgnoreCase(item.getTaskName()));
         if (duplicated) {
-            throw new BusinessException("forecast taskName already exists: " + taskName);
+            throw new BusinessException(ApiResult.ANALYSIS_CONFLICT, "预测任务已存在", "forecast taskName already exists: " + taskName);
         }
     }
 
@@ -348,7 +349,7 @@ public class TimeseriesForecastTaskServiceImpl implements TimeseriesForecastTask
         request.setProjectId(ProjectIdValidator.require(request.getProjectId()));
         cacheManager.ensureTableLoaded(CachedTable.FORECAST_TASK);
         if (memoryCache.getForecastTask(request.getProjectId(), request.getTaskId()).isEmpty()) {
-            throw new BusinessException("forecast task not found: " + request.getTaskId());
+            throw new BusinessException(ApiResult.ANALYSIS_MISSING, "预测任务不存在或不属于当前项目", "forecast task not found: " + request.getTaskId());
         }
     }
 

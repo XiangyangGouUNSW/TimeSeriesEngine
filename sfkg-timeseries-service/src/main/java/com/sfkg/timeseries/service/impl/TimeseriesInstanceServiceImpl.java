@@ -1,5 +1,6 @@
 package com.sfkg.timeseries.service.impl;
 
+import com.sfkg.timeseries.common.ApiResult;
 import java.time.LocalDateTime;
 import java.util.List;
 import java.util.Objects;
@@ -84,12 +85,12 @@ public class TimeseriesInstanceServiceImpl implements TimeseriesInstanceService 
                     .anyMatch(e -> Objects.equals(request.getProjectId(), e.getProjectId())
                             && request.getInstanceName().equals(e.getInstanceName()));
             if (dup) {
-                throw new BusinessException("instance already exists: " + request.getInstanceName());
+                throw new BusinessException(ApiResult.DATA_CONFLICT, "时序实例已存在", "instance already exists: " + request.getInstanceName());
             }
         }
         if (request.getSequenceId() != null && !request.getSequenceId().isBlank()
                 && memoryCache.getInstanceBySequenceId(request.getProjectId(), request.getSequenceId()) != null) {
-            throw new BusinessException("sequenceId already exists: " + request.getSequenceId());
+            throw new BusinessException(ApiResult.DATA_CONFLICT, "测点已存在", "sequenceId already exists: " + request.getSequenceId());
         }
         // sequenceId optional — auto-generate if not provided
         return doSaveInstanceConfig(request);
@@ -117,7 +118,7 @@ public class TimeseriesInstanceServiceImpl implements TimeseriesInstanceService 
         if (request.getCategoryId() != null) {
             validateCategory(request.getProjectId(), request.getCategoryId());
             TimeseriesCategory category = memoryCache.getCategory(request.getProjectId(), request.getCategoryId())
-                    .orElseThrow(() -> new BusinessException("category not found: " + request.getCategoryId()));
+                    .orElseThrow(() -> new BusinessException(ApiResult.DATA_MISSING, "测点类别不存在或不属于当前项目", "category not found: " + request.getCategoryId()));
             if (!"CONFIRMED".equalsIgnoreCase(category.getConfirmStatus())) {
                 throw new BusinessException("instance category must be CONFIRMED: " + request.getCategoryId());
             }
@@ -247,7 +248,7 @@ public class TimeseriesInstanceServiceImpl implements TimeseriesInstanceService 
         }
         cacheManager.ensureTableLoaded(CachedTable.CATEGORY);
         if (memoryCache.getCategory(projectId, categoryId).isEmpty()) {
-            throw new BusinessException("category not found: " + categoryId);
+            throw new BusinessException(ApiResult.DATA_MISSING, "测点类别不存在或不属于当前项目", "category not found: " + categoryId);
         }
     }
 
@@ -297,7 +298,7 @@ public class TimeseriesInstanceServiceImpl implements TimeseriesInstanceService 
         request.setProjectId(ProjectIdValidator.require(request.getProjectId()));
         cacheManager.ensureTableLoaded(CachedTable.INSTANCE_CONFIG);
         if (memoryCache.getInstanceConfig(request.getProjectId(), request.getSequenceId()).isEmpty()) {
-            throw new BusinessException("instance not found: " + request.getSequenceId());
+            throw new BusinessException(ApiResult.DATA_MISSING, "时序实例不存在或不属于当前项目", "instance not found: " + request.getSequenceId());
         }
     }
 

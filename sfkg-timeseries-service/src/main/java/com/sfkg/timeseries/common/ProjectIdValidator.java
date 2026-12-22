@@ -10,11 +10,11 @@ public final class ProjectIdValidator {
 
     public static String require(String projectId) {
         if (projectId == null || projectId.isBlank()) {
-            throw new BusinessException("projectId must not be blank");
+            throw new BusinessException(ApiResult.INVALID, "项目 ID 不能为空", "projectId must not be blank");
         }
         String normalized = projectId.trim();
         if (!normalized.matches(PROJECT_ID_PATTERN)) {
-            throw new BusinessException(
+            throw new BusinessException(ApiResult.INVALID, "项目 ID 格式不正确",
                     "projectId must start with a letter or digit and contain only letters, digits, '_' or '-'");
         }
         return normalized;

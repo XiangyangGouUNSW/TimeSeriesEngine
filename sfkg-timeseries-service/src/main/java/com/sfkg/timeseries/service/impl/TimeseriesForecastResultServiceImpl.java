@@ -1,5 +1,6 @@
 package com.sfkg.timeseries.service.impl;
 
+import com.sfkg.timeseries.common.ApiResult;
 import java.time.LocalDateTime;
 import java.util.List;
 
@@ -136,7 +137,7 @@ public class TimeseriesForecastResultServiceImpl implements TimeseriesForecastRe
         cacheManager.ensureTableLoaded(CachedTable.INSTANCE_CONFIG);
         if (memoryCache.getForecastTask(request.getProjectId(), request.getTaskId()).isEmpty()
                 || memoryCache.getInstanceBySequenceId(request.getProjectId(), request.getSequenceId()) == null) {
-            throw new BusinessException("forecast result query taskId or sequenceId does not belong to project");
+            throw new BusinessException(ApiResult.ANALYSIS_MISSING, "任务或测点不存在或不属于当前项目", "forecast result query taskId or sequenceId does not belong to project");
         }
     }
 }

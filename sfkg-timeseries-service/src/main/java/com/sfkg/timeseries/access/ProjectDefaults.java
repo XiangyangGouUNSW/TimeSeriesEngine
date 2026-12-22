@@ -1,6 +1,7 @@
 package com.sfkg.timeseries.access;
 
-import com.sfkg.timeseries.dto.EventQueryRequest;
+import com.sfkg.timeseries.dto.*;
+import com.sfkg.timeseries.common.ApiResult;
 import com.sfkg.timeseries.dto.ConstraintSaveRequest;
 import com.sfkg.timeseries.dto.ConstraintBatchSaveRequest;
 import com.sfkg.timeseries.cache.*;
@@ -39,7 +40,7 @@ class ProjectDefaults extends RequestBodyAdviceAdapter {
     private String resolve(String field) {
         String[] values = requests.getObject().getParameterValues("projectId");
         if (values != null && (values.length != 1 || field != null && !values[0].equals(field)))
-            throw new BusinessException("Conflicting projectId values");
+            throw new BusinessException(ApiResult.INVALID, "查询参数与请求体中的项目 ID 不一致");
         String id = values == null ? field : values[0];
         if (id == null && catalog.configured()) {
             try { id = catalog.project(); }
@@ -79,12 +80,43 @@ class ProjectDefaults extends RequestBodyAdviceAdapter {
             throw new BusinessException("Every term must reference a mapped sequence");
     }
 
+    // Internal synchronisation can upsert; a public PUT must target an existing record.
+    private void requireUpdateTarget(Object body) {
+        if (body instanceof EventSaveRequest e) {
+            manager.ensureTableLoaded(CachedTable.EVENT);
+            if (e.getEventId() == null || e.getEventId().isBlank())
+                throw new BusinessException(ApiResult.ANALYSIS_INVALID, "修改事件须提供事件 ID");
+            if (cache.getEvent(e.getProjectId(), e.getEventId()).isEmpty())
+                throw new BusinessException(ApiResult.ANALYSIS_MISSING, "事件不存在");
+        } else if (body instanceof CategorySaveRequest c) {
+            manager.ensureTableLoaded(CachedTable.CATEGORY);
+            requireId(c.getCategoryId());
+            if (cache.getCategory(c.getProjectId(), c.getCategoryId()).isEmpty())
+                throw new BusinessException(ApiResult.DATA_MISSING, "测点类别不存在");
+        } else if (body instanceof RelationSaveRequest r) {
+            manager.ensureTableLoaded(CachedTable.RELATION);
+            requireId(r.getRelationId());
+            if (cache.getRelation(r.getProjectId(), r.getRelationId()).isEmpty())
+                throw new BusinessException(ApiResult.DATA_MISSING, "时序关联不存在");
+        } else if (body instanceof ConstraintSaveRequest c) {
+            manager.ensureTableLoaded(CachedTable.CONSTRAINT);
+            requireId(c.getConstraintId());
+            if (cache.getConstraint(c.getProjectId(), c.getConstraintId()).isEmpty())
+                throw new BusinessException(ApiResult.DATA_MISSING, "约束不存在");
+        }
+    }
+
+    private void requireId(String id) {
+        if (id == null || id.isBlank()) throw new BusinessException(ApiResult.DATA_INVALID, "修改配置须提供原配置 ID");
+    }
+
     @Override public Object afterBodyRead(Object body,HttpInputMessage input,MethodParameter p,Type type,
                                           Class<? extends HttpMessageConverter<?>> converter) {
         if (body instanceof RunRequest run) return new RunRequest(resolve(run.projectId()),run.taskId());
         var bean = PropertyAccessorFactory.forBeanPropertyAccess(body);
         if (!bean.isWritableProperty("projectId")) throw new BusinessException("Missing projectId field");
         bean.setPropertyValue("projectId",resolve((String)bean.getPropertyValue("projectId")));
+        if ("PUT".equals(requests.getObject().getMethod())) requireUpdateTarget(body);
         if (body instanceof ConstraintSaveRequest rule && rule.getProductKey() == null)
             checkInstance(rule.getProjectId(),rule);
         if (body instanceof ConstraintBatchSaveRequest batch && batch.getProductKey() == null && batch.getConstraints() != null)

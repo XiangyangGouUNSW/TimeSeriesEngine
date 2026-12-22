@@ -46,7 +46,7 @@ class AuthControllerTests {
                         .contentType(MediaType.APPLICATION_JSON)
                         .content("{\"username\":\"operator\",\"password\":\"secret\"}"))
                 .andExpect(status().isOk())
-                .andExpect(jsonPath("$.success").value(true))
+                .andExpect(jsonPath("$.code").value(0))
                 .andExpect(jsonPath("$.data.userId").value("u001"))
                 .andExpect(jsonPath("$.data.username").value("operator"))
                 .andReturn();

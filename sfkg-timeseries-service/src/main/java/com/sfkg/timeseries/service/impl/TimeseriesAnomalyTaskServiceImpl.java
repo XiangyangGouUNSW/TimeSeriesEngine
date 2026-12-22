@@ -1,5 +1,6 @@
 package com.sfkg.timeseries.service.impl;
 
+import com.sfkg.timeseries.common.ApiResult;
 import java.time.LocalDateTime;
 import java.util.Arrays;
 import java.util.List;
@@ -57,13 +58,13 @@ public class TimeseriesAnomalyTaskServiceImpl implements TimeseriesAnomalyTaskSe
         cacheManager.ensureTableLoaded(CachedTable.ANOMALY_TASK);
         if (request.getTaskName() != null && memoryCache.listAnomalyTasks(request.getProjectId()).stream()
                 .anyMatch(item -> request.getTaskName().equalsIgnoreCase(item.getTaskName()))) {
-            throw new BusinessException("anomaly taskName already exists: " + request.getTaskName());
+            throw new BusinessException(ApiResult.ANALYSIS_CONFLICT, "异常检测任务已存在", "anomaly taskName already exists: " + request.getTaskName());
         }
         String taskId = request != null ? request.getTaskId() : null;
         if (taskId != null) {
             cacheManager.ensureTableLoaded(CachedTable.ANOMALY_TASK);
             if (memoryCache.getAnomalyTask(request.getProjectId(), taskId).isPresent()) {
-                throw new BusinessException("anomaly task already exists: " + taskId);
+                throw new BusinessException(ApiResult.ANALYSIS_CONFLICT, "异常检测任务已存在", "anomaly task already exists: " + taskId);
             }
         }
         return doSaveAnomalyTask(request);
@@ -160,7 +161,7 @@ public class TimeseriesAnomalyTaskServiceImpl implements TimeseriesAnomalyTaskSe
         TimeseriesAnomalyTask previous = snapshotTask(memoryCache
                 .getAnomalyTask(request.getProjectId(), request.getTaskId()).orElse(null));
         if (previous == null) {
-            throw new BusinessException("anomaly task not found: " + request.getTaskId());
+            throw new BusinessException(ApiResult.ANALYSIS_MISSING, "异常检测任务不存在或不属于当前项目", "anomaly task not found: " + request.getTaskId());
         }
         String user = CurrentAuditUser.username();
         TimeseriesAnomalyTask entity = memoryCache.computeAnomalyTask(
@@ -222,7 +223,7 @@ public class TimeseriesAnomalyTaskServiceImpl implements TimeseriesAnomalyTaskSe
         for (String sequenceId : request.getSequenceIds()) {
             TimeseriesInstanceConfig instance = memoryCache.getInstanceBySequenceId(request.getProjectId(), sequenceId);
             if (instance == null) {
-                throw new BusinessException("sequence not found: " + sequenceId);
+                throw new BusinessException(ApiResult.ANALYSIS_MISSING, "测点不存在或不属于当前项目", "sequence not found: " + sequenceId);
             }
         }
         if (request.getConstraintIds() != null && !request.getConstraintIds().isEmpty()) {
@@ -231,7 +232,7 @@ public class TimeseriesAnomalyTaskServiceImpl implements TimeseriesAnomalyTaskSe
             for (String constraintId : request.getConstraintIds()) {
                 TimeseriesConstraint constraint = memoryCache.getConstraint(request.getProjectId(), constraintId).orElse(null);
                 if (constraint == null) {
-                    throw new BusinessException("constraint not found: " + constraintId);
+                    throw new BusinessException(ApiResult.ANALYSIS_MISSING, "约束不存在或不属于当前项目", "constraint not found: " + constraintId);
                 }
                 if (!isConstraintActive(constraint)) {
                     throw new BusinessException("constraint not active: " + constraintId
@@ -335,7 +336,7 @@ public class TimeseriesAnomalyTaskServiceImpl implements TimeseriesAnomalyTaskSe
                 .anyMatch(item -> !Objects.equals(taskId, item.getTaskId())
                         && taskName.equalsIgnoreCase(item.getTaskName()));
         if (duplicated) {
-            throw new BusinessException("anomaly taskName already exists: " + taskName);
+            throw new BusinessException(ApiResult.ANALYSIS_CONFLICT, "异常检测任务已存在", "anomaly taskName already exists: " + taskName);
         }
     }
 
@@ -346,7 +347,7 @@ public class TimeseriesAnomalyTaskServiceImpl implements TimeseriesAnomalyTaskSe
         request.setProjectId(ProjectIdValidator.require(request.getProjectId()));
         cacheManager.ensureTableLoaded(CachedTable.ANOMALY_TASK);
         if (memoryCache.getAnomalyTask(request.getProjectId(), request.getTaskId()).isEmpty()) {
-            throw new BusinessException("anomaly task not found: " + request.getTaskId());
+            throw new BusinessException(ApiResult.ANALYSIS_MISSING, "异常检测任务不存在或不属于当前项目", "anomaly task not found: " + request.getTaskId());
         }
     }
 

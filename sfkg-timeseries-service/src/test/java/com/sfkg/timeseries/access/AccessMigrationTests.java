@@ -55,9 +55,9 @@ class AccessMigrationTests {
     }
     void create() throws Exception {
         mvc.perform(post(BASE+"/super-tables/pump").contentType("application/json").content(TABLE_BODY))
-                .andExpect(status().isCreated()).andExpect(jsonPath("$.data.timestampColumn").value("time"));
+                .andExpect(status().isOk()).andExpect(jsonPath("$.code").value(0)).andExpect(jsonPath("$.data.timestampColumn").value("time"));
         mvc.perform(post(BASE+"/kafka/tasks/inlet").contentType("application/json").content(TASK_BODY))
-                .andExpect(status().isCreated()).andExpect(jsonPath("$.data.enabled").value(true));
+                .andExpect(status().isOk()).andExpect(jsonPath("$.code").value(0)).andExpect(jsonPath("$.data.enabled").value(true));
     }
     @Test void linkedNamesAndProjectScopedOverview() throws Exception {
         create();
@@ -70,7 +70,7 @@ class AccessMigrationTests {
         mvc.perform(post(BASE+"/devices").contentType("application/json").content("""
                 {"taskId":"inlet","deviceKey":"p01","productKey":"pump","name":"Local",
                  "ontologyInstanceId":"i1","ontologyInstanceName":"Station"}
-                """)).andExpect(status().isCreated());
+                """)).andExpect(status().isOk()).andExpect(jsonPath("$.code").value(0));
         mvc.perform(get(BASE+"/table-tree?keyword=Hydraulic"))
                 .andExpect(jsonPath("$.data[0].name").value("Pump"))
                 .andExpect(jsonPath("$.data[0].displayName").value("Hydraulic"))
@@ -84,12 +84,12 @@ class AccessMigrationTests {
         var table = (com.fasterxml.jackson.databind.node.ObjectNode) JSON.readTree(TABLE_BODY);
         table.put("projectId","other").put("name","Other pump");
         mvc.perform(post(BASE+"/super-tables/pump?projectId=demo").contentType("application/json").content(table.toString()))
-                .andExpect(status().is(422));
+                .andExpect(status().isOk()).andExpect(jsonPath("$.code").value(3001002)).andExpect(jsonPath("$.data").value(org.hamcrest.Matchers.nullValue()));
         mvc.perform(post(BASE+"/super-tables/pump").contentType("application/json").content(table.toString()))
-                .andExpect(status().isCreated());
+                .andExpect(status().isOk()).andExpect(jsonPath("$.code").value(0));
         mvc.perform(post(BASE+"/kafka/tasks/inlet?projectId=other").contentType("application/json")
                 .content(TASK_BODY.replace("\"group\"","\"other-group\"")))
-                .andExpect(status().isCreated());
+                .andExpect(status().isOk()).andExpect(jsonPath("$.code").value(0));
         assertEquals(2,catalog.enabledTasks().size());
         assertEquals("Pump",catalog.resolve("demo","inlet").products().get("pump").name());
         assertEquals("Other pump",catalog.resolve("other","inlet").products().get("pump").name());
@@ -101,7 +101,7 @@ class AccessMigrationTests {
         assertEquals(1,catalog.rows("other",DEVICE).size());
         mvc.perform(delete(BASE+"/kafka/tasks/inlet?projectId=demo")).andExpect(status().isOk());
         assertEquals(1,catalog.enabledTasks().size());
-        mvc.perform(get(BASE+"/overview?projectId=bad!")).andExpect(status().is(422));
+        mvc.perform(get(BASE+"/overview?projectId=bad!")).andExpect(status().isOk()).andExpect(jsonPath("$.code").value(3001002)).andExpect(jsonPath("$.data").value(org.hamcrest.Matchers.nullValue()));
     }
     @Test void roundTrip() throws Exception {
         create();
@@ -109,24 +109,24 @@ class AccessMigrationTests {
                 .andExpect(status().isOk());
         when(data.saveTimeseriesData(any(),eq(true))).thenReturn("1");
         mvc.perform(post(BASE+"/kafka/ingest?taskId=inlet").contentType("application/json").content(MESSAGE))
-                .andExpect(status().isOk()).andExpect(jsonPath("$.storedPoints").value(1));
+                .andExpect(status().isOk()).andExpect(jsonPath("$.data.storedPoints").value(1));
         verify(instances).createInstanceConfig(argThat(c -> DEVICE_ID.equals(c.getDeviceInstanceId())));
         verify(data).saveTimeseriesData(argThat(r -> r.getPoints().get(0).getDoubleValue()==420.5
                 && r.getPoints().get(0).getTime()==java.time.Instant.parse("2026-12-01T00:00:01Z").toEpochMilli()),eq(true));
         assertEquals("Pump 01",open().get("demo",DEVICE,DEVICE_ID).path("name").asText());
         mvc.perform(get(BASE+"/table-tree")).andExpect(jsonPath("$.data[0].children[0].deviceKey").value("p01"));
         mvc.perform(get(BASE+"/devices/"+DEVICE_ID+"/events")).andExpect(jsonPath("$.data.events").isEmpty());
-        mvc.perform(delete(BASE+"/kafka/tasks/inlet")).andExpect(status().isConflict());
-        mvc.perform(delete(BASE+"/super-tables/pump")).andExpect(status().isConflict());
+        mvc.perform(delete(BASE+"/kafka/tasks/inlet")).andExpect(status().isOk()).andExpect(jsonPath("$.code").value(3002003)).andExpect(jsonPath("$.data").value(org.hamcrest.Matchers.nullValue()));
+        mvc.perform(delete(BASE+"/super-tables/pump")).andExpect(status().isOk()).andExpect(jsonPath("$.code").value(3002003)).andExpect(jsonPath("$.data").value(org.hamcrest.Matchers.nullValue()));
     }
     @Test void badMessageDoesNotRegister() throws Exception {
         create();
         mvc.perform(post(BASE+"/kafka/ingest?taskId=inlet").contentType("application/json")
-                .content(MESSAGE.replace("420.5","NaN"))).andExpect(status().isUnprocessableEntity());
+                .content(MESSAGE.replace("420.5","NaN"))).andExpect(status().isOk()).andExpect(jsonPath("$.code").value(3002002)).andExpect(jsonPath("$.data").value(org.hamcrest.Matchers.nullValue()));
         assertTrue(catalog.rows("demo",DEVICE).isEmpty());
         verifyNoInteractions(data,instances);
         mvc.perform(put(BASE+"/kafka/tasks/inlet").contentType("application/json")
-                .content(TASK_BODY.replace("localhost","other"))).andExpect(status().isUnprocessableEntity());
+                .content(TASK_BODY.replace("localhost","other"))).andExpect(status().isOk()).andExpect(jsonPath("$.code").value(3002002)).andExpect(jsonPath("$.data").value(org.hamcrest.Matchers.nullValue()));
     }
     @Test void commitOnlyAfterCompleteStorage() throws Exception {
         create();

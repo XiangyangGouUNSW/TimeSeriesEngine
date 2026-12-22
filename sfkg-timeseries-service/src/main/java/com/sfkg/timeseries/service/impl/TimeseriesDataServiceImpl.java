@@ -1,5 +1,6 @@
 package com.sfkg.timeseries.service.impl;
 
+import com.sfkg.timeseries.common.ApiResult;
 import java.util.Map;
 
 import org.slf4j.Logger;
@@ -93,6 +94,7 @@ public class TimeseriesDataServiceImpl implements TimeseriesDataService {
             validatePointDataType(projectId, point, index);
         }
 
+        coreGrpcClient.requireStorage();
         if (waitForStorage) {
             var result = coreGrpcClient.ingestData(request, true);
             if (!result.isSuccess()) {
@@ -158,7 +160,7 @@ public class TimeseriesDataServiceImpl implements TimeseriesDataService {
             TimeseriesDataSaveRequest.IngestPointDTO point, int index) {
         TimeseriesInstanceConfig instance = memoryCache.getInstanceBySequenceId(projectId, point.getSequenceId());
         if (instance == null) {
-            throw new BusinessException("ingest point sequence not found in project at index " + index
+            throw new BusinessException(ApiResult.DATA_MISSING, "关联资源不存在或不属于当前项目", "ingest point sequence not found in project at index " + index
                     + ": " + point.getSequenceId());
         }
         String dataType = instance.getDataType() == null ? "" : instance.getDataType().trim().toLowerCase();

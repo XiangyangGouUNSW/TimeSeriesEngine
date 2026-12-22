@@ -1,5 +1,6 @@
 package com.sfkg.timeseries.service.impl;
 
+import com.sfkg.timeseries.common.ApiResult;
 import java.time.LocalDateTime;
 import java.time.Instant;
 import java.util.Comparator;
@@ -77,7 +78,7 @@ public class TimeseriesEventServiceImpl implements TimeseriesEventService {
         cacheManager.ensureTableLoaded(CachedTable.EVENT);
         return memoryCache.getEvent(eventId)
                 .map(this::toDetailVO)
-                .orElseGet(EventDetailVO::new);
+                .orElseThrow(() -> new BusinessException(ApiResult.ANALYSIS_MISSING, "事件不存在"));
     }
 
     @Override
@@ -85,7 +86,7 @@ public class TimeseriesEventServiceImpl implements TimeseriesEventService {
         cacheManager.ensureTableLoaded(CachedTable.EVENT);
         return memoryCache.getEvent(projectId, eventId)
                 .map(this::toDetailVO)
-                .orElseGet(EventDetailVO::new);
+                .orElseThrow(() -> new BusinessException(ApiResult.ANALYSIS_MISSING, "事件不存在"));
     }
 
     @Override
@@ -113,7 +114,7 @@ public class TimeseriesEventServiceImpl implements TimeseriesEventService {
             boolean duplicateName = memoryCache.listEvents(request.getProjectId()).stream()
                     .anyMatch(event -> request.getEventName().equalsIgnoreCase(event.getEventName()));
             if (duplicateName) {
-                throw new BusinessException("eventName already exists in project: " + request.getEventName());
+                throw new BusinessException(ApiResult.ANALYSIS_CONFLICT, "事件名称已存在", "eventName already exists in project: " + request.getEventName());
             }
         }
         String eventId = request.getEventId() == null
@@ -197,7 +198,7 @@ public class TimeseriesEventServiceImpl implements TimeseriesEventService {
             for (String sequenceId : request.getRelatedSequences()) {
                 TimeseriesInstanceConfig instance = memoryCache.getInstanceBySequenceId(projectId, sequenceId);
                 if (sequenceId == null || sequenceId.isBlank() || instance == null) {
-                    throw new BusinessException("event related sequence not found in project: " + sequenceId);
+                    throw new BusinessException(ApiResult.ANALYSIS_MISSING, "关联资源不存在或不属于当前项目", "event related sequence not found in project: " + sequenceId);
                 }
             }
         }
@@ -206,7 +207,7 @@ public class TimeseriesEventServiceImpl implements TimeseriesEventService {
                 TimeseriesConstraint constraint = memoryCache.getConstraint(projectId, ruleId).orElse(null);
                 TimeseriesRelation relation = memoryCache.getRelation(projectId, ruleId).orElse(null);
                 if (ruleId == null || ruleId.isBlank() || (constraint == null && relation == null)) {
-                    throw new BusinessException("event related rule not found in project: " + ruleId);
+                    throw new BusinessException(ApiResult.ANALYSIS_MISSING, "关联资源不存在或不属于当前项目", "event related rule not found in project: " + ruleId);
                 }
             }
         }

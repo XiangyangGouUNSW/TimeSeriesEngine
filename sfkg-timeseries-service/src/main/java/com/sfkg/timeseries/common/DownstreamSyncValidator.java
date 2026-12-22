@@ -13,7 +13,8 @@ public final class DownstreamSyncValidator {
             String detail = result == null || result.getMessage() == null || result.getMessage().isBlank()
                     ? "no acknowledgement returned"
                     : result.getMessage();
-            throw new BusinessException(downstream + " rejected the configuration: " + detail);
+            throw new BusinessException("Core".equals(downstream) ? ApiResult.DATA_INVALID : ApiResult.ANALYSIS_INVALID,
+                    "下游服务未接受配置，请检查配置内容", downstream + " rejected the configuration: " + detail);
         }
     }
 }

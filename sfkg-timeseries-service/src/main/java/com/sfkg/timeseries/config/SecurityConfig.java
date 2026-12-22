@@ -138,6 +138,7 @@ public class SecurityConfig {
         response.setStatus(status);
         response.setCharacterEncoding(StandardCharsets.UTF_8.name());
         response.setContentType("application/json;charset=UTF-8");
-        objectMapper.writeValue(response.getWriter(), ApiResult.fail(message));
+        objectMapper.writeValue(response.getWriter(), ApiResult.fail(status == 401 ? ApiResult.UNAUTHORIZED : ApiResult.FORBIDDEN,
+                status == 401 ? "请先登录或重新登录" : "无访问权限或请求验证失败"));
     }
 }

@@ -2,7 +2,8 @@ package com.sfkg.timeseries.access;
 
 import static com.sfkg.timeseries.access.AccessModels.*;
 import java.util.*;
-import org.springframework.http.HttpStatus;
+import com.sfkg.timeseries.common.ApiResult;
+import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.*;
 
 @RestController
@@ -17,11 +18,11 @@ class AccessController {
         this.ingest = ingest;
         this.queries = queries;
     }
-    static Map<String,Object> ok(Object data) {
+    static ApiResult<Object> ok(Object data) {
         if (data instanceof com.fasterxml.jackson.databind.JsonNode
                 || data instanceof List<?> l && !l.isEmpty() && l.get(0) instanceof com.fasterxml.jackson.databind.JsonNode)
             data = JSON.convertValue(data,Object.class);
-        return Map.of("success",true,"data",data);
+        return ApiResult.success(data);
     }
 
     private String requestProject(String query,Map<String,Object> body) {
@@ -38,25 +39,25 @@ class AccessController {
         n.retain("projectId","dataSourceId","brokers","topic","groupId","offset",
                 "securityProtocol","saslMechanism","sourceTimeZone");
         if (!n.has("offset")) n.put("offset","earliest");
-        return JSON.convertValue(n,Object.class);
+        return ok(n);
     }
     @PutMapping("/kafka/task")
     Object updateLegacy(@RequestParam(required=false) String projectId, @RequestBody Map<String,Object> body) {
         String project = requestProject(projectId,body);
         catalog.updateLegacy(project,parse(body,ConnectionSpec.class));
-        return Map.of("success",true,"workerRestartRequired",true);
+        return ok(Map.of("workerRestartRequired",true));
     }
     @PostMapping("/kafka/task/validate")
     Object validate(@RequestParam(required=false) String projectId, @RequestBody Map<String,Object> body) {
         if (projectId != null || body.containsKey("projectId")) requestProject(projectId,body);
         parse(body,ConnectionSpec.class);
-        return Map.of("valid",true);
+        return ok(Map.of("valid",true));
     }
     @PostMapping("/kafka/ingest")
     Object ingest(@RequestParam(required=false) String projectId, @RequestParam(required=false) String taskId,@RequestBody Map<String,Object> message) {
         String project = requestProject(projectId,message);
         int count = ingest.ingest(catalog.resolve(project,taskId),JSON.valueToTree(message));
-        return Map.of("success",true,"storedPoints",count);
+        return ok(Map.of("storedPoints",count));
     }
     @GetMapping("/kafka/tasks")
     Object tasks(@RequestParam(required=false) String projectId) {
@@ -75,7 +76,6 @@ class AccessController {
         String project = catalog.project(projectId); return ok(DeviceQueries.tableView(catalog.get(project,TABLE,key))); }
 
     @PostMapping("/super-tables/{key}")
-    @ResponseStatus(HttpStatus.CREATED)
     Object createTable(@RequestParam(required=false) String projectId, @PathVariable String key,@RequestBody Map<String,Object> body) {
         String project = requestProject(projectId,body);
         return ok(catalog.save(project,TABLE,key,parse(body,Table.class),true,false));
@@ -89,7 +89,7 @@ class AccessController {
     Object deleteTable(@RequestParam(required=false) String projectId, @PathVariable String key) {
         String project = catalog.project(projectId);
         catalog.delete(project,TABLE,key);
-        return Map.of("success",true);
+        return ApiResult.success();
     }
 
     @GetMapping("/kafka/tasks/{key}")
@@ -97,7 +97,6 @@ class AccessController {
         String project = catalog.project(projectId); return ok(catalog.get(project,TASK,key)); }
 
     @PostMapping("/kafka/tasks/{key}")
-    @ResponseStatus(HttpStatus.CREATED)
     Object createTask(@RequestParam(required=false) String projectId, @PathVariable String key,@RequestBody Map<String,Object> body) {
         String project = requestProject(projectId,body);
         return ok(catalog.save(project,TASK,key,parse(body,Task.class),true,false));
@@ -111,7 +110,7 @@ class AccessController {
     Object deleteTask(@RequestParam(required=false) String projectId, @PathVariable String key) {
         String project = catalog.project(projectId);
         catalog.delete(project,TASK,key);
-        return Map.of("success",true);
+        return ApiResult.success();
     }
 
     @PostMapping("/super-tables/{key}/from-ontology")
@@ -123,7 +122,6 @@ class AccessController {
         return ok(catalog.save(project,TABLE,key,table,true,true));
     }
     @PostMapping("/devices")
-    @ResponseStatus(HttpStatus.CREATED)
     Object createDevice(@RequestParam(required=false) String projectId, @RequestBody Map<String,Object> body) {
         String project = requestProject(projectId,body);
         var d = parse(body,Device.class);
@@ -157,11 +155,43 @@ class AccessController {
         String project = catalog.project(projectId); return ok(queries.overview(project)); }
 
     @ExceptionHandler(Failure.class)
-    org.springframework.http.ResponseEntity<?> failure(Failure f) {
-        return org.springframework.http.ResponseEntity.status(f.status).body(Map.of("detail",f.getMessage()));
-    }
-    @ExceptionHandler(com.sfkg.timeseries.common.BusinessException.class)
-    org.springframework.http.ResponseEntity<?> rejected(Exception e) {
-        return org.springframework.http.ResponseEntity.status(502).body(Map.of("detail","Service rejected request"));
+    ResponseEntity<ApiResult<Void>> failure(Failure f) {
+        String reason = f.getMessage();
+        if (f.status >= 500) {
+            return ResponseEntity.status(f.status)
+                    .body(ApiResult.fail(ApiResult.UNAVAILABLE, "接入服务或时序存储不可用"));
+        }
+        if (f.status == 404) {
+            String msg = switch (reason) {
+                case "super table not found" -> "超级表不存在";
+                case "task not found" -> "接入任务不存在";
+                case "Device not found", "device not found" -> "设备不存在";
+                default -> "请求的资源不存在";
+            };
+            return ResponseEntity.status(404).body(ApiResult.fail(ApiResult.ACCESS_MISSING, msg));
+        }
+        if (f.status == 409) {
+            String msg = switch (reason) {
+                case "Super table is referenced" -> "超级表被接入任务引用，无法删除";
+                case "Task has devices" -> "接入任务已有设备，无法删除";
+                case "super table already exists" -> "超级表已存在";
+                case "task already exists" -> "接入任务已存在";
+                case "Kafka task is disabled" -> "接入任务已停用";
+                case "Duplicate group and topic" -> "消费组与主题组合已存在";
+                default -> "配置冲突，请检查重复标识或已有引用";
+            };
+            return ResponseEntity.ok(ApiResult.fail(ApiResult.CONFLICT, msg));
+        }
+        if (reason.contains("projectId") || reason.startsWith("Invalid project"))
+            return ResponseEntity.ok(ApiResult.fail(ApiResult.INVALID, "项目标识格式错误或不一致"));
+        String msg = switch (reason) {
+            case "Broker is outside the deployment allowlist" -> "Kafka 地址不在服务白名单中";
+            case "Unconfigured productKey" -> "设备类别未在接入任务中配置";
+            case "Invalid properties JSON" -> "设备属性不是有效的 JSON";
+            case "Invalid device.prop.ts" -> "设备采样时间格式错误";
+            default -> reason.startsWith("Unconfigured property ") ? "未配置测点属性：" + reason.substring(22)
+                    : "接入参数不合法，请检查超级表、任务配置和采样值类型";
+        };
+        return ResponseEntity.ok(ApiResult.fail(ApiResult.ACCESS_INVALID, msg));
     }
 }

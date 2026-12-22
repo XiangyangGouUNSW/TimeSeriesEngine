@@ -1,7 +1,8 @@
 package com.sfkg.timeseries.client;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
-import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertThrows;
+import com.sfkg.timeseries.common.DownstreamUnavailableException;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import com.sfkg.timeseries.config.GrpcClientProperties;
@@ -10,7 +11,7 @@ import org.junit.jupiter.api.Test;
 class GrpcCommunicationSwitchTests {
 
     @Test
-    void disabledCoreCommunicationSkipsSyncAndReturnsEmptyQueries() {
+    void disabledCoreCommunicationSkipsSyncAndRejectsQueries() {
         GrpcClientProperties properties = new GrpcClientProperties();
         properties.setCoreEnabled(false);
         TimeseriesCoreGrpcClient client = new TimeseriesCoreGrpcClient(
@@ -19,13 +20,13 @@ class GrpcCommunicationSwitchTests {
         assertTrue(client.syncInstanceConfig(null).isSuccess());
         assertEquals("core communication disabled; operation skipped",
                 client.syncInstanceConfig(null).getMessage());
-        assertNotNull(client.queryHistoryData(null));
-        assertTrue(client.queryHistoryOverview(null).isEmpty());
-        assertTrue(client.queryWindowData(null).isEmpty());
+        assertThrows(DownstreamUnavailableException.class, () -> client.queryHistoryData(null));
+        assertThrows(DownstreamUnavailableException.class, () -> client.queryHistoryOverview(null));
+        assertThrows(DownstreamUnavailableException.class, () -> client.queryWindowData(null));
     }
 
     @Test
-    void disabledAnalysisCommunicationSkipsTaskSyncAndReturnsEmptyResults() {
+    void disabledAnalysisCommunicationSkipsTaskSyncAndRejectsResults() {
         GrpcClientProperties properties = new GrpcClientProperties();
         properties.setAnalysisEnabled(false);
         AnomalyGrpcClient anomalyClient = new AnomalyGrpcClient(properties, null, null, null, null);
@@ -34,9 +35,9 @@ class GrpcCommunicationSwitchTests {
 
         assertTrue(anomalyClient.syncAnomalyTask(null).isSuccess());
         assertTrue(forecastClient.syncForecastTask(null).isSuccess());
-        assertNotNull(anomalyClient.queryAnomalyResult(null));
-        assertNotNull(forecastClient.queryForecastResult(null));
-        assertNotNull(decisionClient.generateDiagnosisResult(null));
-        assertNotNull(decisionClient.generateDecisionSuggestion(null));
+        assertThrows(DownstreamUnavailableException.class, () -> anomalyClient.queryAnomalyResult(null));
+        assertThrows(DownstreamUnavailableException.class, () -> forecastClient.queryForecastResult(null));
+        assertThrows(DownstreamUnavailableException.class, () -> decisionClient.generateDiagnosisResult(null));
+        assertThrows(DownstreamUnavailableException.class, () -> decisionClient.generateDecisionSuggestion(null));
     }
 }

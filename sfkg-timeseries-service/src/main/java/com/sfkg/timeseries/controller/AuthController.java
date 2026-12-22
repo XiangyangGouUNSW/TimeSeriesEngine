@@ -70,7 +70,7 @@ public class AuthController {
                 || request.getPassword() == null
                 || request.getPassword().isBlank()) {
             return ResponseEntity.status(HttpStatus.UNAUTHORIZED)
-                    .body(ApiResult.fail("username and password are required"));
+                    .body(ApiResult.fail(ApiResult.UNAUTHORIZED, "请输入用户名和密码"));
         }
 
         try {
@@ -97,13 +97,13 @@ public class AuthController {
             return ResponseEntity.ok(ApiResult.success("login success", data));
         } catch (CredentialsExpiredException exception) {
             return ResponseEntity.status(HttpStatus.UNAUTHORIZED)
-                    .body(ApiResult.fail("authentication token invalid, please login again"));
+                    .body(ApiResult.fail(ApiResult.UNAUTHORIZED, "登录已失效，请重新登录"));
         } catch (AuthenticationServiceException exception) {
             return ResponseEntity.status(HttpStatus.SERVICE_UNAVAILABLE)
-                    .body(ApiResult.fail("authentication service unavailable"));
+                    .body(ApiResult.fail(ApiResult.UNAVAILABLE, "认证服务不可用"));
         } catch (AuthenticationException exception) {
             return ResponseEntity.status(HttpStatus.UNAUTHORIZED)
-                    .body(ApiResult.fail("username or password is incorrect"));
+                    .body(ApiResult.fail(ApiResult.UNAUTHORIZED, "用户名或密码错误"));
         }
     }
 

@@ -22,6 +22,16 @@ class TimeseriesDataControllerTests {
             .build();
 
     @Test
+    void confirmedWriteReturnsNumericCountInsideData() throws Exception {
+        org.mockito.Mockito.when(dataService.saveTimeseriesData(
+                org.mockito.ArgumentMatchers.any(), org.mockito.ArgumentMatchers.eq(true))).thenReturn("1");
+        mockMvc.perform(post("/api/timeseries/data/ingest/confirmed")
+                        .contentType(MediaType.APPLICATION_JSON).content("{}"))
+                .andExpect(status().isOk())
+                .andExpect(content().json("{\"code\":0,\"msg\":\"\",\"data\":{\"pointCount\":1}}", true));
+    }
+
+    @Test
     void queryHistoryDataReturnsSuccess() throws Exception {
         String json = """
                 {
@@ -38,8 +48,8 @@ class TimeseriesDataControllerTests {
                         .content(json))
                 .andExpect(status().isOk())
                 .andExpect(content().contentTypeCompatibleWith(MediaType.APPLICATION_JSON))
-                .andExpect(jsonPath("$.success").value(true))
-                .andExpect(jsonPath("$.message").value("history data query success"));
+                .andExpect(jsonPath("$.code").value(0))
+                .andExpect(jsonPath("$.msg").value(""));
     }
 
     @Test
@@ -60,8 +70,8 @@ class TimeseriesDataControllerTests {
                         .content(json))
                 .andExpect(status().isOk())
                 .andExpect(content().contentTypeCompatibleWith(MediaType.APPLICATION_JSON))
-                .andExpect(jsonPath("$.success").value(true))
-                .andExpect(jsonPath("$.message").value("timeseries data save success"));
+                .andExpect(jsonPath("$.code").value(0))
+                .andExpect(jsonPath("$.msg").value(""));
 
         verify(dataService).saveTimeseriesData(org.mockito.ArgumentMatchers.any(TimeseriesDataSaveRequest.class));
     }

@@ -1,5 +1,6 @@
 package com.sfkg.timeseries.service.impl;
 
+import com.sfkg.timeseries.common.ApiResult;
 import java.math.BigDecimal;
 import java.time.LocalDateTime;
 import java.util.ArrayList;
@@ -120,7 +121,7 @@ public class TimeseriesSemanticServiceImpl implements TimeseriesSemanticService 
         if (categoryId != null) {
             cacheManager.ensureTableLoaded(CachedTable.CATEGORY);
             if (memoryCache.getCategory(request.getProjectId(), categoryId).isPresent()) {
-                throw new BusinessException("category already exists: " + categoryId);
+                throw new BusinessException(ApiResult.DATA_CONFLICT, "测点类别已存在", "category already exists: " + categoryId);
             }
         }
         return doSaveCategory(request);
@@ -176,14 +177,15 @@ public class TimeseriesSemanticServiceImpl implements TimeseriesSemanticService 
     @Override
     public void updateCategoryStatus(CategoryStatusUpdateRequest request) {
         if (request == null || request.getCategoryId() == null) {
-            return;
+            throw new BusinessException(ApiResult.DATA_INVALID, "请提供待更新配置的 ID");
         }
         request.setProjectId(ProjectIdValidator.require(request.getProjectId()));
         cacheManager.ensureTableLoaded(CachedTable.CATEGORY);
         String user = CurrentAuditUser.username();
         TimeseriesCategory entity = memoryCache.computeCategory(
                 request.getProjectId(), request.getCategoryId(), existing -> {
-            TimeseriesCategory e = existing != null ? existing : new TimeseriesCategory();
+            if (existing == null) throw new BusinessException(ApiResult.DATA_MISSING, "待更新的配置不存在");
+            TimeseriesCategory e = existing;
             e.setCategoryId(request.getCategoryId());
             e.setProjectId(request.getProjectId());
             if (request.getConfirmStatus() != null) {
@@ -279,7 +281,7 @@ public class TimeseriesSemanticServiceImpl implements TimeseriesSemanticService 
         if (constraintId != null) {
             cacheManager.ensureTableLoaded(CachedTable.CONSTRAINT);
             if (memoryCache.getConstraint(request.getProjectId(), constraintId).isPresent()) {
-                throw new BusinessException("constraint already exists: " + constraintId);
+                throw new BusinessException(ApiResult.DATA_CONFLICT, "约束已存在", "constraint already exists: " + constraintId);
             }
         }
         return doSaveConstraint(request);
@@ -349,7 +351,7 @@ public class TimeseriesSemanticServiceImpl implements TimeseriesSemanticService 
                     throw new BusinessException("duplicate constraint in batch: " + constraintId);
                 }
                 if (memoryCache.getConstraint(projectId, constraintId).isPresent()) {
-                    throw new BusinessException("constraint already exists: " + constraintId);
+                    throw new BusinessException(ApiResult.DATA_CONFLICT, "约束已存在", "constraint already exists: " + constraintId);
                 }
                 TimeseriesConstraint entity = materialize
                         ? toConstraintEntity(member, constraintId, projectId, user)
@@ -550,13 +552,14 @@ public class TimeseriesSemanticServiceImpl implements TimeseriesSemanticService 
             return;
         }
         if (request.getConstraintId() == null) {
-            return;
+            throw new BusinessException(ApiResult.DATA_INVALID, "请提供待更新配置的 ID");
         }
         cacheManager.ensureTableLoaded(CachedTable.CONSTRAINT);
         String user = CurrentAuditUser.username();
         TimeseriesConstraint entity = memoryCache.computeConstraint(
                 request.getProjectId(), request.getConstraintId(), existing -> {
-            TimeseriesConstraint e = existing != null ? existing : new TimeseriesConstraint();
+            if (existing == null) throw new BusinessException(ApiResult.DATA_MISSING, "待更新的配置不存在");
+            TimeseriesConstraint e = existing;
             e.setConstraintId(request.getConstraintId());
             e.setProjectId(request.getProjectId());
             if (request.getConfirmStatus() != null) {
@@ -594,7 +597,7 @@ public class TimeseriesSemanticServiceImpl implements TimeseriesSemanticService 
                         && request.getRuleInstanceId().equals(c.getRuleInstanceId()))
                 .collect(Collectors.toList());
         if (targets.isEmpty()) {
-            throw new BusinessException("rule set instance not found: "
+            throw new BusinessException(ApiResult.DATA_MISSING, "规则组实例不存在或不属于当前项目", "rule set instance not found: "
                     + request.getRuleSetId() + "/" + request.getRuleInstanceId());
         }
         String user = CurrentAuditUser.username();
@@ -665,7 +668,7 @@ public class TimeseriesSemanticServiceImpl implements TimeseriesSemanticService 
         if (relationId != null) {
             cacheManager.ensureTableLoaded(CachedTable.RELATION);
             if (memoryCache.getRelation(request.getProjectId(), relationId).isPresent()) {
-                throw new BusinessException("relation already exists: " + relationId);
+                throw new BusinessException(ApiResult.DATA_CONFLICT, "关联已存在", "relation already exists: " + relationId);
             }
         }
         return doSaveRelation(request);
@@ -717,14 +720,15 @@ public class TimeseriesSemanticServiceImpl implements TimeseriesSemanticService 
     @Override
     public void updateRelationStatus(RelationStatusUpdateRequest request) {
         if (request == null || request.getRelationId() == null) {
-            return;
+            throw new BusinessException(ApiResult.DATA_INVALID, "请提供待更新配置的 ID");
         }
         request.setProjectId(ProjectIdValidator.require(request.getProjectId()));
         cacheManager.ensureTableLoaded(CachedTable.RELATION);
         String user = CurrentAuditUser.username();
         TimeseriesRelation entity = memoryCache.computeRelation(
                 request.getProjectId(), request.getRelationId(), existing -> {
-            TimeseriesRelation e = existing != null ? existing : new TimeseriesRelation();
+            if (existing == null) throw new BusinessException(ApiResult.DATA_MISSING, "待更新的配置不存在");
+            TimeseriesRelation e = existing;
             e.setRelationId(request.getRelationId());
             e.setProjectId(request.getProjectId());
             if (request.getConfirmStatus() != null) {
@@ -870,7 +874,7 @@ public class TimeseriesSemanticServiceImpl implements TimeseriesSemanticService 
                 throw new BusinessException("sequenceId must not be empty for variable: " + entry.getKey());
             }
             if (!isValidSequenceOrCategory(projectId, entry.getValue())) {
-                throw new BusinessException("mapped sequence or category not found: " + entry.getValue()
+                throw new BusinessException(ApiResult.DATA_MISSING, "关联资源不存在或不属于当前项目", "mapped sequence or category not found: " + entry.getValue()
                         + " for variable: " + entry.getKey());
             }
         }
@@ -898,14 +902,14 @@ public class TimeseriesSemanticServiceImpl implements TimeseriesSemanticService 
             }
             sourceSet.add(src);
             if (!isValidSequenceOrCategory(request.getProjectId(), src)) {
-                throw new BusinessException("source sequence or category not found: " + src);
+                throw new BusinessException(ApiResult.DATA_MISSING, "关联资源不存在或不属于当前项目", "source sequence or category not found: " + src);
             }
         }
         if (sourceSet.isEmpty()) {
             throw new BusinessException("sourceSequences must contain valid sequence or category IDs");
         }
         if (!isValidSequenceOrCategory(request.getProjectId(), request.getTargetSequenceId())) {
-            throw new BusinessException("target sequence or category not found: " + request.getTargetSequenceId());
+            throw new BusinessException(ApiResult.DATA_MISSING, "关联资源不存在或不属于当前项目", "target sequence or category not found: " + request.getTargetSequenceId());
         }
         if (request.getRelationType() != null && !request.getRelationType().isBlank()
                 && !VALID_RELATION_TYPES.contains(request.getRelationType().toUpperCase())) {

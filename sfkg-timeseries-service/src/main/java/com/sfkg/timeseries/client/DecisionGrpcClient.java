@@ -1,5 +1,6 @@
 package com.sfkg.timeseries.client;
 
+import com.sfkg.timeseries.common.DownstreamUnavailableException;
 import com.sfkg.timeseries.config.GrpcClientProperties;
 import com.sfkg.timeseries.config.RetryPolicyProperties;
 import com.sfkg.timeseries.dto.DecisionContext;
@@ -42,12 +43,12 @@ public class DecisionGrpcClient {
     public DiagnosisResultVO generateDiagnosisResult(DecisionContext context) {
         if (!grpcClientProperties.isAnalysisEnabled()) {
             LOG.info("[{}] generateDiagnosis skipped: communication disabled", SERVICE_NAME);
-            return new DiagnosisResultVO();
+            throw new DownstreamUnavailableException("Analysis unavailable", null);
         }
         String address = grpcClientProperties.getDecisionAddress();
         if (isBlank(address)) {
             LOG.info("[{}] generateDiagnosis skipped: address not configured", SERVICE_NAME);
-            return new DiagnosisResultVO();
+            throw new DownstreamUnavailableException("Analysis unavailable", null);
         }
         if (context == null) {
             return new DiagnosisResultVO();
@@ -76,12 +77,12 @@ public class DecisionGrpcClient {
     public DecisionSuggestionVO generateDecisionSuggestion(DecisionContext context) {
         if (!grpcClientProperties.isAnalysisEnabled()) {
             LOG.info("[{}] generateSuggestion skipped: communication disabled", SERVICE_NAME);
-            return new DecisionSuggestionVO();
+            throw new DownstreamUnavailableException("Analysis unavailable", null);
         }
         String address = grpcClientProperties.getDecisionAddress();
         if (isBlank(address)) {
             LOG.info("[{}] generateSuggestion skipped: address not configured", SERVICE_NAME);
-            return new DecisionSuggestionVO();
+            throw new DownstreamUnavailableException("Analysis unavailable", null);
         }
         if (context == null) {
             return new DecisionSuggestionVO();

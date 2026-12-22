@@ -28,9 +28,9 @@ public class TimeseriesInstanceController {
     }
 
     @PostMapping(consumes = MediaType.APPLICATION_JSON_VALUE, produces = MediaType.APPLICATION_JSON_VALUE)
-    public ApiResult<String> createInstanceConfig(@RequestBody InstanceConfigSaveRequest request) {
+    public ApiResult<java.util.Map<String, String>> createInstanceConfig(@RequestBody InstanceConfigSaveRequest request) {
         String sequenceId = instanceService.createInstanceConfig(request);
-        return returnSuccess("timeseries instance create success", sequenceId);
+        return returnSuccess("timeseries instance create success", java.util.Collections.singletonMap("sequenceId", sequenceId));
     }
 
     @PutMapping(consumes = MediaType.APPLICATION_JSON_VALUE, produces = MediaType.APPLICATION_JSON_VALUE)

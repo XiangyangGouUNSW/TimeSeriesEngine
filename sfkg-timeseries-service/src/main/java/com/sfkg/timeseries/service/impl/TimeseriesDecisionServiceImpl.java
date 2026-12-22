@@ -1,5 +1,7 @@
 package com.sfkg.timeseries.service.impl;
 
+import com.sfkg.timeseries.common.ApiResult;
+import com.sfkg.timeseries.common.BusinessException;
 import java.util.LinkedHashMap;
 import java.util.Map;
 
@@ -90,13 +92,14 @@ public class TimeseriesDecisionServiceImpl implements TimeseriesDecisionService 
 
     @Override
     public void submitDisposalFeedback(DisposalFeedbackRequest request) {
-        if (request == null || request.getEventId() == null) {
-            return;
+        if (request == null || request.getEventId() == null || request.getEventId().isBlank()) {
+            throw new BusinessException(ApiResult.ANALYSIS_INVALID, "请提供事件 ID");
         }
         request.setProjectId(ProjectIdValidator.require(request.getProjectId()));
         cacheManager.ensureTableLoaded(CachedTable.EVENT);
         TimeseriesEvent entity = memoryCache.computeEvent(request.getProjectId(), request.getEventId(), existing -> {
-            TimeseriesEvent e = existing != null ? existing : new TimeseriesEvent();
+            if (existing == null) throw new BusinessException(ApiResult.ANALYSIS_MISSING, "事件不存在");
+            TimeseriesEvent e = existing;
             e.setEventId(request.getEventId());
             e.setProjectId(request.getProjectId() != null
                     ? request.getProjectId()
@@ -124,12 +127,12 @@ public class TimeseriesDecisionServiceImpl implements TimeseriesDecisionService 
         DecisionContext context = new DecisionContext();
         context.setProjectId(projectId);
         context.setEventId(eventId);
-        memoryCache.getEvent(projectId, eventId).ifPresent(event -> {
-            context.setProjectId(event.getProjectId());
-            context.setEventInfo(toEventInfo(event));
-            context.setSemanticContext(toSemanticContext(event));
-            context.setStatisticsContext(Map.of());
-        });
+        TimeseriesEvent event = memoryCache.getEvent(projectId, eventId)
+                .orElseThrow(() -> new BusinessException(ApiResult.ANALYSIS_MISSING, "事件不存在"));
+        context.setProjectId(event.getProjectId());
+        context.setEventInfo(toEventInfo(event));
+        context.setSemanticContext(toSemanticContext(event));
+        context.setStatisticsContext(Map.of());
         return context;
     }
 

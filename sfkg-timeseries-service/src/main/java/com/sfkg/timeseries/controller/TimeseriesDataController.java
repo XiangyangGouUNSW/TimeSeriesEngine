@@ -52,8 +52,8 @@ public class TimeseriesDataController {
     }
 
     @PostMapping(value = "/ingest/confirmed", consumes = MediaType.APPLICATION_JSON_VALUE)
-    public ApiResult<String> ingestConfirmed(@RequestBody TimeseriesDataSaveRequest request) {
-        return returnSuccess("timeseries data stored", dataService.saveTimeseriesData(request, true));
+    public ApiResult<Map<String, Integer>> ingestConfirmed(@RequestBody TimeseriesDataSaveRequest request) {
+        return returnSuccess("timeseries data stored", Map.of("pointCount", Integer.parseInt(dataService.saveTimeseriesData(request, true))));
     }
 
     @PostMapping(

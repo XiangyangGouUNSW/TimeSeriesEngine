@@ -448,8 +448,8 @@ class CommandApiSuccessTests {
                             .content(request.body()))
                     .andExpect(status().isOk())
                     .andExpect(content().contentTypeCompatibleWith(MediaType.APPLICATION_JSON))
-                    .andExpect(jsonPath("$.success").value(true))
-                    .andExpect(jsonPath("$.message").value(request.expectedSuccess()));
+                    .andExpect(jsonPath("$.code").value(0))
+                    .andExpect(jsonPath("$.msg").value(""));
         }
 
         verify(instanceService).createInstanceConfig(org.mockito.ArgumentMatchers.any(InstanceConfigSaveRequest.class));

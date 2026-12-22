@@ -47,11 +47,14 @@ http.interceptors.request.use((config) => {
   return config
 })
 
-// 后端统一返回 ApiResult<T> = { success, message, data }
+// HTTP 200 也可能是业务失败。
 http.interceptors.response.use(
   (response) => {
     endConfigurationRequest(response.config)
-    return response.data
+    const body = response.data
+    if (body?.code !== 0) throw new Error(body?.msg || '请求失败')
+    // Keep the existing view model local to the UI.
+    return { ...body, success: true, message: body.msg }
   },
   (error) => {
     endConfigurationRequest(error.config)
@@ -60,7 +63,7 @@ http.interceptors.response.use(
     }
     const detail =
       error.response && error.response.data
-        ? error.response.data.message || error.response.data.detail || JSON.stringify(error.response.data)
+        ? error.response.data.msg || JSON.stringify(error.response.data)
         : error.message || '网络请求失败'
     return Promise.reject(new Error(detail))
   }

@@ -58,10 +58,10 @@ public class TimeseriesManualTaskController {
                     .runTaskOnce(AnalysisRunTaskOnceRequest.newBuilder().setProjectId(projectId)
                             .setTaskId(request.taskId()).setTaskKind(kind).build());
         } catch (StatusRuntimeException error) {
-            throw new DownstreamUnavailableException("Analysis did not acknowledge the manual task", error);
+            throw error;
         }
         if (!ack.getAccepted()) {
-            throw new BusinessException(ack.getMessage());
+            throw new BusinessException(ApiResult.ANALYSIS_CONFLICT, "任务无法执行，请检查任务是否存在且已启用", ack.getMessage());
         }
         return ApiResult.success("analysis task queued", Map.of("taskId", ack.getTaskId(), "status", "queued"));
     }

@@ -1,5 +1,6 @@
 package com.sfkg.timeseries.client;
 
+import com.sfkg.timeseries.common.DownstreamUnavailableException;
 import java.time.Instant;
 import java.time.LocalDateTime;
 import java.util.UUID;
@@ -148,12 +149,12 @@ public class AnomalyGrpcClient {
     public AnomalyResultVO queryAnomalyResult(AnomalyResultQueryRequest request) {
         if (!grpcClientProperties.isAnalysisEnabled()) {
             LOG.info("[{}] queryAnomalyResults skipped: communication disabled", SERVICE_NAME);
-            return new AnomalyResultVO();
+            throw new DownstreamUnavailableException("Analysis unavailable", null);
         }
         String address = grpcClientProperties.getAnomalyAddress();
         if (isBlank(address)) {
             LOG.info("[{}] queryAnomalyResults skipped: address not configured", SERVICE_NAME);
-            return new AnomalyResultVO();
+            throw new DownstreamUnavailableException("Analysis unavailable", null);
         }
         if (request == null) {
             return new AnomalyResultVO();
@@ -248,7 +249,7 @@ public class AnomalyGrpcClient {
 
     private SyncResult notConfigured(String operation) {
         LOG.info("[{}] {} skipped: analysis address not configured", SERVICE_NAME, operation);
-        return SyncResult.fail("analysis address not configured");
+        throw new DownstreamUnavailableException("Analysis unavailable", null);
     }
 
     private SyncResult communicationDisabled(String operation) {

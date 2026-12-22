@@ -87,6 +87,6 @@ class AccessLoginTests {
                 .content("""
                     {"brokers":["localhost:9092"],"groupId":"g","topic":"t",
                      "securityProtocol":"SASL_SSL","saslMechanism":"SCRAM-SHA-256"}
-                    """)).andExpect(status().isOk()).andExpect(jsonPath("$.valid").value(true));
+                    """)).andExpect(status().isOk()).andExpect(jsonPath("$.data.valid").value(true));
     }
 }

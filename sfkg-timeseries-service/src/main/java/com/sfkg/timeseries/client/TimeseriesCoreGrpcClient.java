@@ -1,5 +1,6 @@
 package com.sfkg.timeseries.client;
 
+import com.sfkg.timeseries.common.DownstreamUnavailableException;
 import com.sfkg.timeseries.common.BusinessException;
 
 import java.time.LocalDateTime;
@@ -371,7 +372,7 @@ public class TimeseriesCoreGrpcClient {
     public SyncResult syncWindowConfig(String projectId, long windowSizeMs) {
         projectId = ProjectIdValidator.require(projectId);
         if (!grpcClientProperties.isCoreEnabled()) {
-            return communicationDisabled("syncWindowConfig");
+            throw new DownstreamUnavailableException("Core unavailable", null);
         }
         String address = grpcClientProperties.getCoreAddress();
         if (isBlank(address)) {
@@ -396,7 +397,7 @@ public class TimeseriesCoreGrpcClient {
         }
         request.setProjectId(ProjectIdValidator.require(request.getProjectId()));
         if (!grpcClientProperties.isCoreEnabled()) {
-            return communicationDisabled("syncDerivedSeriesConfigs");
+            throw new DownstreamUnavailableException("Core unavailable", null);
         }
         String address = grpcClientProperties.getCoreAddress();
         if (isBlank(address)) {
@@ -571,7 +572,7 @@ public class TimeseriesCoreGrpcClient {
             }
         }
         if (!grpcClientProperties.isCoreEnabled()) {
-            return communicationDisabled("ingestData");
+            throw new DownstreamUnavailableException("Core unavailable", null);
         }
         String address = grpcClientProperties.getCoreAddress();
         if (isBlank(address)) {
@@ -648,15 +649,28 @@ public class TimeseriesCoreGrpcClient {
 
     // ── history data query ─────────────────────────────────────────────
 
+    public void requireStorage() {
+        if (!grpcClientProperties.isCoreEnabled() || isBlank(grpcClientProperties.getCoreAddress())) {
+            throw new DownstreamUnavailableException("Core unavailable", null);
+        }
+    }
+
+    private void requireReadable(OperationResult result) {
+        if (result.getCode() != OperationCode.OPERATION_CODE_OK
+                && result.getCode() != OperationCode.OPERATION_CODE_PARTIAL_SUCCESS) {
+            throw new DownstreamUnavailableException("Core query failed: " + result.getCode(), null);
+        }
+    }
+
     public HistoryDataVO queryHistoryData(HistoryDataQueryRequest request) {
         if (!grpcClientProperties.isCoreEnabled()) {
             logCommunicationDisabled("queryHistoryData");
-            return new HistoryDataVO();
+            throw new DownstreamUnavailableException("Core unavailable", null);
         }
         String address = grpcClientProperties.getCoreAddress();
         if (isBlank(address)) {
             LOG.warn("[{}] queryHistoryData skipped: address not configured", SERVICE_NAME);
-            return new HistoryDataVO();
+            throw new DownstreamUnavailableException("Core unavailable", null);
         }
         if (request == null) {
             return new HistoryDataVO();
@@ -682,11 +696,13 @@ public class TimeseriesCoreGrpcClient {
                     TimeseriesCoreServiceGrpc.newBlockingStub(channel)
                             .withDeadlineAfter(retryPolicyProperties.getResponseTimeoutMillis(), TimeUnit.MILLISECONDS)
                             .queryHistoryData(req));
+            requireReadable(resp.getOperation());
             OperationResult op = resp.getOperation();
             LOG.info("[{}] <- queryHistoryData code={} points={}",
                     SERVICE_NAME, op.getCode(), resp.getData().getPointsCount());
 
             HistoryDataVO vo = new HistoryDataVO();
+            vo.setPoints(List.of());
             vo.setProjectId(request.getProjectId());
             if (resp.hasData() && resp.getData().getPointsCount() > 0) {
                 String firstSeq = resp.getData().getPoints(0).getSequenceId();
@@ -742,11 +758,11 @@ public class TimeseriesCoreGrpcClient {
     public Map<String, Object> queryHistoryOverview(HistoryDataQueryRequest request) {
         if (!grpcClientProperties.isCoreEnabled()) {
             logCommunicationDisabled("queryHistoryOverview");
-            return Map.of();
+            throw new DownstreamUnavailableException("Core unavailable", null);
         }
         String address = grpcClientProperties.getCoreAddress();
         if (isBlank(address)) {
-            return Map.of("error", "core address not configured");
+            throw new DownstreamUnavailableException("Core address not configured", null);
         }
         QueryHistoryOverviewRequest.Builder b = QueryHistoryOverviewRequest.newBuilder();
         b.addAllSequenceIds(resolveQuerySequenceIds(request));
@@ -766,6 +782,7 @@ public class TimeseriesCoreGrpcClient {
                     TimeseriesCoreServiceGrpc.newBlockingStub(channel)
                             .withDeadlineAfter(retryPolicyProperties.getResponseTimeoutMillis(), TimeUnit.MILLISECONDS)
                             .queryHistoryOverview(b.build()));
+            requireReadable(resp.getOperation());
             HistoryOverview overview = resp.getOverview();
             Map<String, Object> result = new java.util.LinkedHashMap<>();
             result.put("totalPointCount", overview.getTotalPointCount());
@@ -793,11 +810,11 @@ public class TimeseriesCoreGrpcClient {
     public Map<String, Object> queryWindowData(HistoryDataQueryRequest request) {
         if (!grpcClientProperties.isCoreEnabled()) {
             logCommunicationDisabled("queryWindowData");
-            return Map.of();
+            throw new DownstreamUnavailableException("Core unavailable", null);
         }
         String address = grpcClientProperties.getCoreAddress();
         if (isBlank(address)) {
-            return Map.of("error", "core address not configured");
+            throw new DownstreamUnavailableException("Core address not configured", null);
         }
         QueryWindowDataRequest.Builder b = QueryWindowDataRequest.newBuilder();
         b.addAllSequenceIds(resolveQuerySequenceIds(request));
@@ -817,6 +834,7 @@ public class TimeseriesCoreGrpcClient {
                     TimeseriesCoreServiceGrpc.newBlockingStub(channel)
                             .withDeadlineAfter(retryPolicyProperties.getResponseTimeoutMillis(), TimeUnit.MILLISECONDS)
                             .queryWindowData(b.build()));
+            requireReadable(resp.getOperation());
             Map<String, Object> result = new java.util.LinkedHashMap<>();
             if (resp.hasData()) {
                 WindowData wd = resp.getData();
@@ -867,12 +885,12 @@ public class TimeseriesCoreGrpcClient {
                                              LocalDateTime startTime, LocalDateTime endTime) {
         if (!grpcClientProperties.isCoreEnabled()) {
             logCommunicationDisabled("alignWindowData");
-            return null;
+            throw new DownstreamUnavailableException("Core unavailable", null);
         }
         String address = grpcClientProperties.getCoreAddress();
         if (isBlank(address)) {
             LOG.warn("[{}] alignWindowData skipped: address not configured", SERVICE_NAME);
-            return null;
+            throw new DownstreamUnavailableException("Core unavailable", null);
         }
         List<String> ids = seqIds != null ? seqIds : List.of();
         QueryWindowDataRequest.Builder wq = QueryWindowDataRequest.newBuilder()
@@ -899,6 +917,7 @@ public class TimeseriesCoreGrpcClient {
             AlignWindowDataResponse resp = TimeseriesCoreServiceGrpc.newBlockingStub(channel)
                     .withDeadlineAfter(retryPolicyProperties.getResponseTimeoutMillis(), TimeUnit.MILLISECONDS)
                     .alignWindowData(req);
+            requireReadable(resp.getOperation());
             LOG.info("[{}] <- alignWindowData code={} msg={} samples={}",
                     SERVICE_NAME, resp.getOperation().getCode(), resp.getOperation().getMessage(),
                     resp.hasAlignedData() ? resp.getAlignedData().getSamplesCount() : 0);
@@ -906,7 +925,7 @@ public class TimeseriesCoreGrpcClient {
         } catch (StatusRuntimeException e) {
             LOG.warn("[{}] <- alignWindowData FAILED: code={} desc={}",
                     SERVICE_NAME, e.getStatus().getCode(), e.getStatus().getDescription());
-            return null;
+            throw e;
         }
     }
 
@@ -925,12 +944,12 @@ public class TimeseriesCoreGrpcClient {
                                                             String relationId) {
         if (!grpcClientProperties.isCoreEnabled()) {
             logCommunicationDisabled("computeBasicStatistics");
-            return null;
+            throw new DownstreamUnavailableException("Core unavailable", null);
         }
         String address = grpcClientProperties.getCoreAddress();
         if (isBlank(address)) {
             LOG.warn("[{}] computeBasicStatistics skipped: address not configured", SERVICE_NAME);
-            return null;
+            throw new DownstreamUnavailableException("Core unavailable", null);
         }
         if (alignedData == null) {
             return null;
@@ -949,6 +968,7 @@ public class TimeseriesCoreGrpcClient {
             ComputeStatisticsResponse resp = TimeseriesCoreServiceGrpc.newBlockingStub(channel)
                     .withDeadlineAfter(retryPolicyProperties.getResponseTimeoutMillis(), TimeUnit.MILLISECONDS)
                     .computeBasicStatistics(req);
+            requireReadable(resp.getOperation());
             LOG.info("[{}] <- computeBasicStatistics code={} metrics={} hasCorrelation={}",
                     SERVICE_NAME, resp.getOperation().getCode(),
                     resp.getSequenceMetricsCount(), resp.hasCorrelationVector());
@@ -956,7 +976,7 @@ public class TimeseriesCoreGrpcClient {
         } catch (StatusRuntimeException e) {
             LOG.warn("[{}] <- computeBasicStatistics FAILED: code={} desc={}",
                     SERVICE_NAME, e.getStatus().getCode(), e.getStatus().getDescription());
-            return null;
+            throw e;
         }
     }
 
@@ -1053,7 +1073,7 @@ public class TimeseriesCoreGrpcClient {
 
     private SyncResult notConfigured(String operation) {
         LOG.info("[{}] {} skipped: core address not configured", SERVICE_NAME, operation);
-        return SyncResult.fail("core address not configured");
+        throw new DownstreamUnavailableException("Core unavailable", null);
     }
 
     private SyncResult communicationDisabled(String operation) {

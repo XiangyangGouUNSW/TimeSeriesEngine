@@ -56,7 +56,7 @@ function send() {
     const data = JSON.parse(test.value.body)
     if (data === null || typeof data !== 'object' || Array.isArray(data)) throw Error('请输入 JSON 对象')
     const result = await request('kafka/ingest','post',data,{taskId:test.value.id})
-    toastSuccess('已确认写入 '+result.storedPoints+' 个数据点')
+    toastSuccess('已确认写入 '+result.data.storedPoints+' 个数据点')
     test.value=null
   })
 }
