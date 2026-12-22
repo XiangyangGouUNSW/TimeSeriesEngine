@@ -1,6 +1,14 @@
 spring:
   application:
     name: timeseries-service
+  main:
+    banner-mode: "off"
+
+logging:
+  pattern:
+    console: "%d{yyyy-MM-dd HH:mm:ss.SSS} %-5level [%thread] %logger{36} - %msg%n"
+  level:
+    org.apache.kafka.common.config.AbstractConfig: WARN
 
 server:
   port: 8080
@@ -91,3 +99,4 @@ timeseries:
   # ── Throughput monitor (per-second log to logs/throughput.log) ──
   monitor:
     interval-ms: ${THROUGHPUT_MONITOR_INTERVAL_MS:1000}      # 采样间隔 (ms)，默认每秒
+    throughput-log-enabled: ${THROUGHPUT_LOG_ENABLED:false} # 吞吐量日志开关，默认关闭
