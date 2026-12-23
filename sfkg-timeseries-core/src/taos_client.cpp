@@ -723,6 +723,25 @@ OperationResult TaosClient::ensureProjectSchema(
 #endif
 }
 
+OperationResult TaosClient::dropSequence(const ProjectId& project, const SequenceId& id) {
+    if (project.empty() || id.empty()) return invalidArgument("missing project or sequence");
+    const auto schema = ensureProjectSchema(project);
+    if (schema.code != OperationCode::Ok) return schema;
+#if SFKG_WITH_TAOS
+    auto& writer = *impl_->write_connections.front();
+    std::lock_guard lock(writer.mutex);
+    if (!writer.connection) return unavailable("TDengine connection unavailable");
+    const auto sql = "DROP TABLE IF EXISTS " + quoteIdentifier(impl_->database)
+        + "." + quoteIdentifier(tableName(project, id));
+    ResultGuard result{taos_query(writer.connection, sql.c_str())};
+    if (!result.result || taos_errno(result.result) != 0)
+        return queryError(result.result, "drop sequence table");
+    return ok(1, "sequence removed");
+#else
+    return internalError("TDengine disabled");
+#endif
+}
+
 OperationResult TaosClient::dropDatabaseForTesting() {
     if (!impl_->config_error.empty()) {
         return invalidArgument(impl_->config_error);

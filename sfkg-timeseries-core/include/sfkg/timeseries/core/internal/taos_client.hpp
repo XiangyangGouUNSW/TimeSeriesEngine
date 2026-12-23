@@ -59,6 +59,8 @@ public:
         const HistoryOverviewQuery& query,
         HistoryOverview* out) const;
 
+    OperationResult dropSequence(const ProjectId&, const SequenceId&);
+
 private:
     struct Impl;
     std::unique_ptr<Impl> impl_;

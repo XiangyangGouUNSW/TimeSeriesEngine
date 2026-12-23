@@ -583,12 +583,43 @@ OperationResult withConstraintNotificationFailure(
 
 }  // namespace
 
+::grpc::Status TimeseriesCoreGrpcService::deleteSequences(
+    ::grpc::ServerContext*, const pb::DeleteSequencesRequest* request, pb::SyncConfigResponse* response) {
+    return guardedCall("deleteSequences", response, [&] {
+        const auto& project = request->project_id();
+        response->set_project_id(project);
+        const auto& ids = request->sequence_ids();
+        if (project.empty() || ids.empty() || std::any_of(ids.begin(), ids.end(),
+                [](const auto& id) { return id.empty(); })) {
+            conversion::toProto(internal::invalidArgument("missing project or sequences"), response->mutable_operation());
+            return ::grpc::Status::OK;
+        }
+        std::unique_lock gate(deletion_gate_);
+        // Async lanes retain a token beyond the lifetime of the submitting RPC.
+        if (write_token_.use_count() != 1) {
+            return ::grpc::Status(::grpc::StatusCode::UNAVAILABLE, "pending writes; retry deletion");
+        }
+        for (const auto& id : ids) {
+            auto result = storage_service_.dropSequence(project, id);
+            if (result.code != OperationCode::Ok) {
+                conversion::toProto(result, response->mutable_operation());
+                return ::grpc::Status::OK;
+            }
+            window_service_.removeSequence(project, id);
+            config_registry_.removeSequence(project, id);
+        }
+        conversion::toProto(internal::ok(ids.size(), "sequences removed"), response->mutable_operation());
+        return ::grpc::Status::OK;
+    });
+}
+
 ::grpc::Status TimeseriesCoreGrpcService::syncInstanceConfigs(
     ::grpc::ServerContext* context,
     const pb::SyncInstanceConfigsRequest* request,
     pb::SyncConfigResponse* response) {
     (void)context;
     return guardedCall("syncInstanceConfigs", response, [&] {
+        std::shared_lock gate(deletion_gate_);
         const auto project_id = projectFor(request->project_id());
         response->set_project_id(project_id);
         RuntimeConfigSnapshot<RuntimeInstanceConfig> snapshot;
@@ -619,6 +650,7 @@ OperationResult withConstraintNotificationFailure(
     pb::SyncConfigResponse* response) {
     (void)context;
     return guardedCall("syncConstraints", response, [&] {
+        std::shared_lock gate(deletion_gate_);
         const auto project_id = projectFor(request->project_id());
         response->set_project_id(project_id);
         RuntimeConfigSnapshot<RuntimeConstraintConfig> snapshot;
@@ -1402,6 +1434,7 @@ IngestPipelineResult TimeseriesCoreGrpcService::processHotIngest(
     pb::IngestDataResponse* response) {
     (void)context;
     return guardedCall("ingestData", response, [&] {
+        std::shared_lock gate(deletion_gate_);
         const auto project_id = projectFor(request->project_id());
         response->set_project_id(project_id);
         const auto request_started = std::chrono::steady_clock::now();
@@ -1459,7 +1492,7 @@ IngestPipelineResult TimeseriesCoreGrpcService::processHotIngest(
         if (isSuccessful(resolved->operation.code)) {
             auto submission = ingest_task_executor_.trySubmit(
                 resolved,
-                [this, project_id, diagnostics](
+                [this, project_id, diagnostics, pending = write_token_](
                     std::size_t writer_index,
                     const TimeseriesBatch& data) {
                     const auto started = std::chrono::steady_clock::now();
@@ -1518,7 +1551,7 @@ IngestPipelineResult TimeseriesCoreGrpcService::processHotIngest(
                     }
                     return result;
                 },
-                [this, project_id, diagnostics](const TimeseriesBatch& data) {
+                [this, project_id, diagnostics, pending = write_token_](const TimeseriesBatch& data) {
                     const auto started = std::chrono::steady_clock::now();
                     const auto result = processHotIngest(
                         project_id, data, diagnostics);
@@ -1714,6 +1747,7 @@ IngestPipelineResult TimeseriesCoreGrpcService::processHotIngest(
     pb::IngestResponse* response) {
     (void)context;
     return guardedCall("ingestAndResolveData", response, [&] {
+        std::shared_lock gate(deletion_gate_);
         const auto project_id = projectFor(request->project_id());
         response->set_project_id(project_id);
         if (request->points().empty()) {
@@ -1750,6 +1784,7 @@ IngestPipelineResult TimeseriesCoreGrpcService::processHotIngest(
     pb::WriteRawDataResponse* response) {
     (void)context;
     return guardedCall("writeRawData", response, [&] {
+        std::shared_lock gate(deletion_gate_);
         const auto project_id = projectFor(request->project_id());
         response->set_project_id(project_id);
         if (!request->has_data() || request->data().points().empty()) {
@@ -1783,6 +1818,7 @@ IngestPipelineResult TimeseriesCoreGrpcService::processHotIngest(
     pb::BuildTimeWindowResponse* response) {
     (void)context;
     return guardedCall("buildTimeWindow", response, [&] {
+        std::shared_lock gate(deletion_gate_);
         const auto project_id = projectFor(request->project_id());
         response->set_project_id(project_id);
         if (!request->has_data() || request->data().points().empty() ||

@@ -22,6 +22,10 @@ public:
         std::size_t connection_index,
         const TimeseriesBatch& data);
 
+    OperationResult dropSequence(const ProjectId& project, const SequenceId& id) {
+        return taos_client_.dropSequence(project, id);
+    }
+
 private:
     internal::TaosClient& taos_client_;
 };

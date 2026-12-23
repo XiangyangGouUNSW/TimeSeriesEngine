@@ -138,6 +138,8 @@ public:
     WindowStatisticsResult queryWindowStatistics(
         const std::vector<SequenceId>& sequence_ids) const;
 
+    void removeSequence(const ProjectId&, const SequenceId&);
+
 private:
     struct SequenceExecutor;
 

@@ -1408,4 +1408,10 @@ WindowStatisticsResult WindowService::queryWindowStatistics(
     return queryWindowStatistics("default", sequence_ids);
 }
 
+void WindowService::removeSequence(const ProjectId& project, const SequenceId& id) {
+    std::unique_lock lock(mutex_);
+    sequence_windows_.erase(scopedSequenceKey(project, id));
+    ++update_generations_[project];
+}
+
 }  // namespace sfkg::timeseries::core

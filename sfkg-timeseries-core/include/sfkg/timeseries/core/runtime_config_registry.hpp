@@ -81,6 +81,8 @@ public:
         const ProjectId& project_id) const;
     std::vector<ConstraintRule> allEnabledConstraints() const;
 
+    void removeSequence(const ProjectId&, const SequenceId&);
+
 private:
     // Readers may run concurrently; snapshot replacement takes the exclusive
     // lock so all related indexes become visible atomically.

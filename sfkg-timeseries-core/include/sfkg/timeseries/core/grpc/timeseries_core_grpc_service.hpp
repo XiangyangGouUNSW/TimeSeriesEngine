@@ -1,6 +1,8 @@
 #pragma once
 
 #include <map>
+#include <memory>
+#include <shared_mutex>
 #include <mutex>
 #include <unordered_map>
 
@@ -50,6 +52,8 @@ public:
           constraint_notification_executor_(constraint_result_receiver),
           ingest_task_executor_() {}
 
+    ::grpc::Status deleteSequences(::grpc::ServerContext*, const pb::DeleteSequencesRequest*,
+                                   pb::SyncConfigResponse*) override;
     ::grpc::Status syncInstanceConfigs(
         ::grpc::ServerContext* context,
         const pb::SyncInstanceConfigsRequest* request,
@@ -131,6 +135,8 @@ private:
         const std::shared_ptr<IngestDiagnostics>& diagnostics = {});
 
     IngestService& ingest_service_;
+    std::shared_mutex deletion_gate_;
+    std::shared_ptr<int> write_token_ = std::make_shared<int>(0);
     StorageService& storage_service_;
     WindowService& window_service_;
     AlignmentService& alignment_service_;

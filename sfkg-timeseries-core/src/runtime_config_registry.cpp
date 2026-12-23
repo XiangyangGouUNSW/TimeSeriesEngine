@@ -666,4 +666,22 @@ std::vector<ConstraintRule> RuntimeConfigRegistry::allEnabledConstraints() const
     return allEnabledConstraints("default");
 }
 
+void RuntimeConfigRegistry::removeSequence(const ProjectId& project, const SequenceId& id) {
+    std::unique_lock lock(mutex_);
+    const auto found = instance_configs_.find(scopedKey(project, id));
+    if (found != instance_configs_.end()) {
+        const auto& item = found->second;
+        external_sequence_index_.erase(externalKey(project, item.data_source_id, item.external_sequence_id));
+        instance_configs_.erase(found);
+    }
+    for (auto it = constraints_.begin(); it != constraints_.end();) {
+        const auto& config = it->second;
+        const auto& mapping = config.rule.variable_mapping;
+        if (config.project_id == project && std::any_of(mapping.begin(), mapping.end(),
+                [&](const auto& pair) { return pair.second == id; }))
+            it = constraints_.erase(it);
+        else ++it;
+    }
+}
+
 }  // namespace sfkg::timeseries::core
