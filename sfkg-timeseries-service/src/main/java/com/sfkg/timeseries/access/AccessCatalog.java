@@ -91,6 +91,27 @@ class AccessCatalog implements com.sfkg.timeseries.client.TimeseriesCoreGrpcClie
         } catch (SQLException | IOException e) { throw new Failure(503,"Cannot read Kafka tasks"); }
         return keys;
     }
+    static final String TEMPLATE = "analysis-template";
+
+    synchronized Set<String> templateProjects() {
+        var projects = new LinkedHashSet<String>();
+        try (var c = open(); var p = c.prepareStatement("SELECT DISTINCT project FROM catalog WHERE kind=?")) {
+            p.setString(1,TEMPLATE);
+            try (var rs = p.executeQuery()) {
+                while (rs.next()) projects.add(rs.getString(1));
+            }
+        } catch (SQLException e) { throw new Failure(503,"Cannot read templates"); }
+        return projects;
+    }
+
+    synchronized void storeTemplate(String project,String id,ObjectNode value) {
+        write(project,TEMPLATE,id,value);
+    }
+
+    private boolean hasTemplate(String project,String key) {
+        return rows(project,TEMPLATE).stream().anyMatch(t -> key.equals(t.path("productKey").asText()));
+    }
+
     private long revision;
     synchronized List<ObjectNode> rows(String project,String kind) { return select(project,kind,null); }
     private List<ObjectNode> select(String project,String kind,String id) {
@@ -165,7 +186,7 @@ class AccessCatalog implements com.sfkg.timeseries.client.TimeseriesCoreGrpcClie
                         && prior.productKey().equals(d.productKey()),"Device identity is immutable");
             }
         } else if (value instanceof Table table && old != null) {
-            if (referenced(project,id)) decode(old,Table.class).attributes().forEach((k,a) -> {
+            if (referenced(project,id) || hasTemplate(project,id)) decode(old,Table.class).attributes().forEach((k,a) -> {
                 var b = table.attributes().get(k);
                 conflict(b != null && Objects.equals(a.categoryId(),b.categoryId()) && a.dataType().equals(b.dataType())
                         && a.seriesKind().equals(b.seriesKind()),"Existing sequence definitions are in use");
@@ -181,7 +202,7 @@ class AccessCatalog implements com.sfkg.timeseries.client.TimeseriesCoreGrpcClie
     }
     synchronized void delete(String project,String kind,String id) {
         get(project,kind,id);
-        if (TABLE.equals(kind)) conflict(!referenced(project,id) && rows(project,DEVICE).stream()
+        if (TABLE.equals(kind)) conflict(!hasTemplate(project,id) && !referenced(project,id) && rows(project,DEVICE).stream()
                 .noneMatch(d -> id.equals(d.path("productKey").asText())),"Super table is referenced");
         if (TASK.equals(kind)) conflict(rows(project,DEVICE).stream().noneMatch(n -> id.equals(n.path("taskId").asText())),"Task has devices");
         if (DEVICE.equals(kind)) {

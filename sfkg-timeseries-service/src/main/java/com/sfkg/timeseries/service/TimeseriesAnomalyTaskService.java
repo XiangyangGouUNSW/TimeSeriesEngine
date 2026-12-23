@@ -8,6 +8,10 @@ import java.util.List;
 
 public interface TimeseriesAnomalyTaskService {
 
+    String applyTemplate(AnomalyTaskSaveRequest request, com.sfkg.timeseries.dto.TemplateOrigin origin);
+
+    void deleteGenerated(String project, String taskId, String templateId);
+
     String saveAnomalyTask(AnomalyTaskSaveRequest request);
 
     String createAnomalyTask(AnomalyTaskSaveRequest request);

@@ -119,6 +119,8 @@ public class SecurityConfig {
                                 "/api/timeseries/cache/**")
                             .hasAuthority(PermissionCode.CONFIG_INFO.name())
                         .requestMatchers(
+                                "/api/timeseries/anomaly-task-templates/**",
+                                "/api/timeseries/forecast-task-templates/**",
                                 "/api/timeseries/anomaly-tasks/**",
                                 "/api/timeseries/forecast-tasks/**",
                                 "/api/timeseries/anomaly-results/**",

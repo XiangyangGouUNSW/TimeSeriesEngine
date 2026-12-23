@@ -22,6 +22,7 @@ import com.sfkg.timeseries.common.EntityEnumNormalizer;
 import com.sfkg.timeseries.common.EnumValues;
 import com.sfkg.timeseries.common.ProjectIdValidator;
 import com.sfkg.timeseries.common.SemanticId;
+import com.sfkg.timeseries.dto.TemplateOrigin;
 import com.sfkg.timeseries.dto.AnomalyTaskSaveRequest;
 import com.sfkg.timeseries.dto.TaskQueryRequest;
 import com.sfkg.timeseries.dto.TaskStatusUpdateRequest;
@@ -69,16 +70,35 @@ public class TimeseriesAnomalyTaskServiceImpl implements TimeseriesAnomalyTaskSe
                 throw new BusinessException(ApiResult.ANALYSIS_CONFLICT, "异常检测任务已存在", "anomaly task already exists: " + taskId);
             }
         }
-        return doSaveAnomalyTask(request);
+        return doSaveAnomalyTask(request, null);
     }
 
     @Override
     public String saveAnomalyTask(AnomalyTaskSaveRequest request) {
         requireExistingTask(request);
-        return doSaveAnomalyTask(request);
+        return doSaveAnomalyTask(request, null);
     }
 
-    private String doSaveAnomalyTask(AnomalyTaskSaveRequest request) {
+    @Override
+    public String applyTemplate(AnomalyTaskSaveRequest request, TemplateOrigin origin) {
+        return doSaveAnomalyTask(request, Objects.requireNonNull(origin));
+    }
+
+    @Override
+    public synchronized void deleteGenerated(String project, String id, String templateId) {
+        var existing = memoryCache.getAnomalyTask(project, id).orElse(null);
+        if (existing == null) return;
+        if (templateId == null || !templateId.equals(existing.getTemplateId()))
+            throw new BusinessException(ApiResult.ANALYSIS_CONFLICT, "任务不属于该模板");
+        DownstreamSyncValidator.requireSuccess("Analysis",
+                anomalyGrpcClient.updateAnomalyTaskStatus(project, id, "DELETED"));
+        var remaining = memoryCache.listAnomalyTasks().stream()
+                .filter(t -> !project.equals(t.getProjectId()) || !id.equals(t.getTaskId())).toList();
+        anomalyTaskMapper.replaceLocal(remaining);
+        memoryCache.replaceAnomalyTasks(remaining);
+    }
+
+    private synchronized String doSaveAnomalyTask(AnomalyTaskSaveRequest request, TemplateOrigin origin) {
         if (request == null) {
             throw new BusinessException("anomaly task request must not be null");
         }
@@ -106,12 +126,23 @@ public class TimeseriesAnomalyTaskServiceImpl implements TimeseriesAnomalyTaskSe
         TimeseriesAnomalyTask previous = snapshotTask(memoryCache
                 .getAnomalyTask(request.getProjectId(), taskId).orElse(null));
 
+        if (previous != null && !Objects.equals(previous.getTemplateId(), origin == null ? null : origin.templateId()))
+            throw new BusinessException(ApiResult.ANALYSIS_CONFLICT, "模板任务请在所属模板中修改");
+        if (origin == null && taskId.startsWith("tpl_"))
+            throw new BusinessException(ApiResult.ANALYSIS_CONFLICT, "tpl_ 为模板任务保留前缀");
         String user = CurrentAuditUser.username();
         TimeseriesAnomalyTask entity = memoryCache.computeAnomalyTask(
                 request != null ? request.getProjectId() : null, taskId, existing -> {
             TimeseriesAnomalyTask e = existing != null ? existing : new TimeseriesAnomalyTask();
             if (request != null) {
                 BeanUtils.copyProperties(request, e);
+            }
+            if (origin != null) {
+                e.setTaskSource("TEMPLATE");
+                e.setTemplateId(origin.templateId());
+                e.setProductKey(origin.productKey());
+                e.setDeviceInstanceId(origin.deviceInstanceId());
+                e.setTemplateVersion(origin.version());
             }
             e.setTaskId(taskId);
             e.setProjectId(request != null ? request.getProjectId() : (existing != null ? existing.getProjectId() : null));
@@ -131,11 +162,13 @@ public class TimeseriesAnomalyTaskServiceImpl implements TimeseriesAnomalyTaskSe
 
         try {
             syncAnomalyTaskToAnomalyService(entity.getProjectId(), taskId);
+            if (origin != null) DownstreamSyncValidator.requireSuccess("Analysis",
+                    anomalyGrpcClient.updateAnomalyTaskStatus(entity.getProjectId(), taskId, entity.getStatus()));
+            anomalyTaskMapper.insert(entity);
         } catch (RuntimeException exception) {
             restoreTaskCache(entity.getProjectId(), taskId, previous);
             throw exception;
         }
-        anomalyTaskMapper.insert(entity);
         return taskId;
     }
 
@@ -158,7 +191,7 @@ public class TimeseriesAnomalyTaskServiceImpl implements TimeseriesAnomalyTaskSe
     }
 
     @Override
-    public void updateAnomalyTaskStatus(TaskStatusUpdateRequest request) {
+    public synchronized void updateAnomalyTaskStatus(TaskStatusUpdateRequest request) {
         if (request == null || request.getTaskId() == null || request.getTaskId().isBlank()) {
             throw new BusinessException("taskId must not be empty");
         }
@@ -167,6 +200,8 @@ public class TimeseriesAnomalyTaskServiceImpl implements TimeseriesAnomalyTaskSe
         cacheManager.ensureTableLoaded(CachedTable.ANOMALY_TASK);
         TimeseriesAnomalyTask previous = snapshotTask(memoryCache
                 .getAnomalyTask(request.getProjectId(), request.getTaskId()).orElse(null));
+        if (previous != null && previous.getTemplateId() != null)
+            throw new BusinessException(ApiResult.ANALYSIS_CONFLICT, "模板任务请通过模板启停");
         if (previous == null) {
             throw new BusinessException(ApiResult.ANALYSIS_MISSING, "异常检测任务不存在或不属于当前项目", "anomaly task not found: " + request.getTaskId());
         }

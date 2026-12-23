@@ -9,6 +9,11 @@ public class TimeseriesAnomalyTask {
 
     private String projectId;
     private String taskId;
+    private String taskSource = "MANUAL";
+    private String templateId;
+    private String productKey;
+    private String deviceInstanceId;
+    private Long templateVersion;
     private String taskName;
     private Long runIntervalSeconds;
     private java.time.LocalDateTime historyStartTime;

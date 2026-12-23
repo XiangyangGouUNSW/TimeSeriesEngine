@@ -12,6 +12,11 @@ public class ForecastTaskVO {
 
     private String projectId;
     private String taskId;
+    private String taskSource = "MANUAL";
+    private String templateId;
+    private String productKey;
+    private String deviceInstanceId;
+    private Long templateVersion;
     private String taskName;
     private Long runIntervalSeconds;
     private List<String> forecastObjects;

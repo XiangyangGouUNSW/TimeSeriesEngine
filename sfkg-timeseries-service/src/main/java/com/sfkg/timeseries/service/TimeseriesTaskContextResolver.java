@@ -45,6 +45,8 @@ public class TimeseriesTaskContextResolver {
             features.addAll(task.getFeatureSequenceIds());
         }
         features.addAll(collectFeatureSequenceIds(task.getProjectId(), targetIds));
+        if (task.getTemplateId() != null)
+            features.removeIf(id -> !onDevice(task.getProjectId(),task.getDeviceInstanceId(),id));
         return features;
     }
 
@@ -147,12 +149,14 @@ public class TimeseriesTaskContextResolver {
         }
 
         // relations — discovered by sequenceId AND categoryId, expanded to concrete pairs
-        ctx.addAllRelations(collectExpandedRelations(task.getProjectId(), new HashSet<>(seqIds)));
+        ctx.addAllRelations(forDevice(collectExpandedRelations(task.getProjectId(), new HashSet<>(seqIds)),
+                task.getProjectId(),task.getTemplateId(),task.getDeviceInstanceId()));
 
         // feature sequences from relations (category-level also expanded)
         List<TimeseriesInstanceConfig> featureInstances = expandFeatureSequences(task.getProjectId(), seqIds);
         Set<String> contextSeqIds = new HashSet<>(seqIds);
         featureInstances.stream()
+                .filter(i -> task.getTemplateId()==null || java.util.Objects.equals(task.getDeviceInstanceId(),i.getDeviceInstanceId()))
                 .map(TimeseriesInstanceConfig::getSequenceId)
                 .filter(id -> id != null && !id.isBlank())
                 .forEach(contextSeqIds::add);
@@ -182,7 +186,7 @@ public class TimeseriesTaskContextResolver {
                 ? new ArrayList<>(task.getFeatureSequenceIds()) : new ArrayList<>();
 
         Set<String> autoFeatures = new HashSet<>(featureIds);
-        autoFeatures.addAll(collectFeatureSequenceIds(task.getProjectId(), targetIds));
+        autoFeatures.addAll(resolveForecastFeatureIds(task));
 
         // target sequences
         for (String seqId : targetIds) {
@@ -202,7 +206,8 @@ public class TimeseriesTaskContextResolver {
         // relations — discovered by sequenceId AND categoryId, expanded to concrete pairs
         Set<String> candidateIds = new HashSet<>(targetIds);
         candidateIds.addAll(autoFeatures);
-        ctx.addAllRelations(collectExpandedRelations(task.getProjectId(), candidateIds));
+        ctx.addAllRelations(forDevice(collectExpandedRelations(task.getProjectId(), candidateIds),
+                task.getProjectId(),task.getTemplateId(),task.getDeviceInstanceId()));
 
         Set<String> contextSeqIds = new HashSet<>(targetIds);
         contextSeqIds.addAll(autoFeatures);
@@ -286,6 +291,17 @@ public class TimeseriesTaskContextResolver {
      * Category-level sources/targets are expanded to concrete sequence pairs,
      * with relationId matching the Core-end format: {relationId}_{source}_{target}.
      */
+    private boolean onDevice(String project,String device,String sequence) {
+        var instance = memoryCache.getInstanceBySequenceId(project,sequence);
+        return instance != null && device != null && device.equals(instance.getDeviceInstanceId());
+    }
+
+    private List<SequenceRelation> forDevice(List<SequenceRelation> relations,String project,String template,String device) {
+        if (template==null) return relations;
+        return relations.stream().filter(r -> onDevice(project,device,r.getSourceSequenceId())
+                && onDevice(project,device,r.getTargetSequenceId())).toList();
+    }
+
     private List<SequenceRelation> collectExpandedRelations(String projectId, Set<String> seqIds) {
         if (seqIds.isEmpty()) return List.of();
 

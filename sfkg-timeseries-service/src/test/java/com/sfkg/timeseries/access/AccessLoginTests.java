@@ -27,6 +27,7 @@ class AccessLoginTests {
     static class Config {
         @Bean ObjectMapper mapper() { return new ObjectMapper(); }
         @Bean AccessCatalog catalog() { return mock(AccessCatalog.class); }
+        @Bean DeviceCascade cascade() { return mock(DeviceCascade.class); }
         @Bean DeviceQueries queries() { return mock(DeviceQueries.class); }
         @Bean KafkaIngestService ingest() { return mock(KafkaIngestService.class); }
         @Bean SessionAuthenticationProvider provider() { return mock(SessionAuthenticationProvider.class); }
@@ -61,6 +62,8 @@ class AccessLoginTests {
                     """)).andExpect(status().isOk()).andReturn().getRequest().getSession(false);
         mvc.perform(get("/api/timeseries/kafka/tasks").session(session)).andExpect(status().isOk());
         mvc.perform(get("/api/timeseries/overview").session(session)).andExpect(status().isForbidden());
+        mvc.perform(get("/api/timeseries/forecast-task-templates").session(session)).andExpect(status().isForbidden());
+        mvc.perform(get("/api/timeseries/anomaly-task-templates").session(session)).andExpect(status().isForbidden());
         var cookie = mvc.perform(get("/api/auth/csrf").session(session)).andReturn().getResponse().getCookie("XSRF-TOKEN");
         var path = "/api/timeseries/kafka/task/validate";
         mvc.perform(post(path).session(session)).andExpect(status().isForbidden());

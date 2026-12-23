@@ -28,7 +28,7 @@ public class TimeseriesForecastTaskFileMapper implements TimeseriesForecastTaskM
     @Override
     public void insert(TimeseriesForecastTask entity) {
         store.upsert(item -> sameBusinessKey(entity, item), entity);
-        if (entity != null) {
+        if (entity != null && entity.getTemplateId() == null) {
             dataIngestPersistenceService.submitRecord(
                     "timeseries_forecast_task", entity.getTaskId(), entity);
         }
@@ -36,7 +36,7 @@ public class TimeseriesForecastTaskFileMapper implements TimeseriesForecastTaskM
 
     @Override
     public void replaceLocal(List<TimeseriesForecastTask> entities) {
-        if (entities != null && !entities.isEmpty()) {
+        if (entities != null) {
             store.writeAll(entities);
         }
     }

@@ -21,6 +21,7 @@ import com.sfkg.timeseries.common.EnumValues;
 import com.sfkg.timeseries.auth.CurrentAuditUser;
 import com.sfkg.timeseries.common.ProjectIdValidator;
 import com.sfkg.timeseries.common.SemanticId;
+import com.sfkg.timeseries.dto.TemplateOrigin;
 import com.sfkg.timeseries.dto.ForecastTaskSaveRequest;
 import com.sfkg.timeseries.dto.TaskQueryRequest;
 import com.sfkg.timeseries.dto.TaskStatusUpdateRequest;
@@ -70,16 +71,35 @@ public class TimeseriesForecastTaskServiceImpl implements TimeseriesForecastTask
                 throw new BusinessException(ApiResult.ANALYSIS_CONFLICT, "预测任务已存在", "forecast task already exists: " + taskId);
             }
         }
-        return doSaveForecastTask(request);
+        return doSaveForecastTask(request, null);
     }
 
     @Override
     public String saveForecastTask(ForecastTaskSaveRequest request) {
         requireExistingTask(request);
-        return doSaveForecastTask(request);
+        return doSaveForecastTask(request, null);
     }
 
-    private String doSaveForecastTask(ForecastTaskSaveRequest request) {
+    @Override
+    public String applyTemplate(ForecastTaskSaveRequest request, TemplateOrigin origin) {
+        return doSaveForecastTask(request, Objects.requireNonNull(origin));
+    }
+
+    @Override
+    public synchronized void deleteGenerated(String project, String id, String templateId) {
+        var existing = memoryCache.getForecastTask(project, id).orElse(null);
+        if (existing == null) return;
+        if (templateId == null || !templateId.equals(existing.getTemplateId()))
+            throw new BusinessException(ApiResult.ANALYSIS_CONFLICT, "任务不属于该模板");
+        DownstreamSyncValidator.requireSuccess("Analysis",
+                forecastGrpcClient.updateForecastTaskStatus(project, id, "DELETED"));
+        var remaining = memoryCache.listForecastTasks().stream()
+                .filter(t -> !project.equals(t.getProjectId()) || !id.equals(t.getTaskId())).toList();
+        forecastTaskMapper.replaceLocal(remaining);
+        memoryCache.replaceForecastTasks(remaining);
+    }
+
+    private synchronized String doSaveForecastTask(ForecastTaskSaveRequest request, TemplateOrigin origin) {
         if (request == null) {
             throw new BusinessException("forecast task request must not be null");
         }
@@ -97,12 +117,23 @@ public class TimeseriesForecastTaskServiceImpl implements TimeseriesForecastTask
         TimeseriesForecastTask previous = snapshotTask(memoryCache
                 .getForecastTask(request.getProjectId(), taskId).orElse(null));
 
+        if (previous != null && !Objects.equals(previous.getTemplateId(), origin == null ? null : origin.templateId()))
+            throw new BusinessException(ApiResult.ANALYSIS_CONFLICT, "模板任务请在所属模板中修改");
+        if (origin == null && taskId.startsWith("tpl_"))
+            throw new BusinessException(ApiResult.ANALYSIS_CONFLICT, "tpl_ 为模板任务保留前缀");
         String user = CurrentAuditUser.username();
         TimeseriesForecastTask entity = memoryCache.computeForecastTask(
                 request.getProjectId(), taskId, existing -> {
             TimeseriesForecastTask e = existing != null ? existing : new TimeseriesForecastTask();
             if (request != null) {
                 BeanUtils.copyProperties(request, e);
+            }
+            if (origin != null) {
+                e.setTaskSource("TEMPLATE");
+                e.setTemplateId(origin.templateId());
+                e.setProductKey(origin.productKey());
+                e.setDeviceInstanceId(origin.deviceInstanceId());
+                e.setTemplateVersion(origin.version());
             }
             e.setTaskId(taskId);
             e.setProjectId(request.getProjectId());
@@ -122,11 +153,13 @@ public class TimeseriesForecastTaskServiceImpl implements TimeseriesForecastTask
 
         try {
             syncForecastTaskToForecastService(entity.getProjectId(), taskId);
+            if (origin != null) DownstreamSyncValidator.requireSuccess("Analysis",
+                    forecastGrpcClient.updateForecastTaskStatus(entity.getProjectId(), taskId, entity.getStatus()));
+            forecastTaskMapper.insert(entity);
         } catch (RuntimeException exception) {
             restoreTaskCache(entity.getProjectId(), taskId, previous);
             throw exception;
         }
-        forecastTaskMapper.insert(entity);
         return taskId;
     }
 
@@ -149,7 +182,7 @@ public class TimeseriesForecastTaskServiceImpl implements TimeseriesForecastTask
     }
 
     @Override
-    public void updateForecastTaskStatus(TaskStatusUpdateRequest request) {
+    public synchronized void updateForecastTaskStatus(TaskStatusUpdateRequest request) {
         if (request == null || request.getTaskId() == null || request.getTaskId().isBlank()) {
             throw new BusinessException("taskId must not be empty");
         }
@@ -158,6 +191,8 @@ public class TimeseriesForecastTaskServiceImpl implements TimeseriesForecastTask
         cacheManager.ensureTableLoaded(CachedTable.FORECAST_TASK);
         TimeseriesForecastTask previous = snapshotTask(memoryCache
                 .getForecastTask(request.getProjectId(), request.getTaskId()).orElse(null));
+        if (previous != null && previous.getTemplateId() != null)
+            throw new BusinessException(ApiResult.ANALYSIS_CONFLICT, "模板任务请通过模板启停");
         if (previous == null) {
             throw new BusinessException(ApiResult.ANALYSIS_MISSING, "预测任务不存在或不属于当前项目", "forecast task not found: " + request.getTaskId());
         }

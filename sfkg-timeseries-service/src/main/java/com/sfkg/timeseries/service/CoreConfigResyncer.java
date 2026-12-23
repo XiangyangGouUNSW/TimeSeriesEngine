@@ -132,14 +132,18 @@ public class CoreConfigResyncer {
             List<TimeseriesForecastTask> forecastTasks = memoryCache.listForecastTasks(projectId);
             int forecastFailed = 0;
             for (TimeseriesForecastTask task : forecastTasks) {
-                if (!forecastGrpcClient.syncForecastTask(task).isSuccess()) {
+                if (!forecastGrpcClient.syncForecastTask(task).isSuccess()
+                        || (task.getTemplateId() != null && !forecastGrpcClient.updateForecastTaskStatus(
+                                projectId, task.getTaskId(), task.getStatus()).isSuccess())) {
                     forecastFailed++;
                 }
             }
             List<TimeseriesAnomalyTask> anomalyTasks = memoryCache.listAnomalyTasks(projectId);
             int anomalyFailed = 0;
             for (TimeseriesAnomalyTask task : anomalyTasks) {
-                if (!anomalyGrpcClient.syncAnomalyTask(task).isSuccess()) {
+                if (!anomalyGrpcClient.syncAnomalyTask(task).isSuccess()
+                        || (task.getTemplateId() != null && !anomalyGrpcClient.updateAnomalyTaskStatus(
+                                projectId, task.getTaskId(), task.getStatus()).isSuccess())) {
                     anomalyFailed++;
                 }
             }

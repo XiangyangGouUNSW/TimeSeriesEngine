@@ -28,7 +28,7 @@ public class TimeseriesAnomalyTaskFileMapper implements TimeseriesAnomalyTaskMap
     @Override
     public void insert(TimeseriesAnomalyTask entity) {
         store.upsert(item -> sameBusinessKey(entity, item), entity);
-        if (entity != null) {
+        if (entity != null && entity.getTemplateId() == null) {
             dataIngestPersistenceService.submitRecord(
                     "timeseries_anomaly_task", entity.getTaskId(), entity);
         }
@@ -36,7 +36,7 @@ public class TimeseriesAnomalyTaskFileMapper implements TimeseriesAnomalyTaskMap
 
     @Override
     public void replaceLocal(List<TimeseriesAnomalyTask> entities) {
-        if (entities != null && !entities.isEmpty()) {
+        if (entities != null) {
             store.writeAll(entities);
         }
     }

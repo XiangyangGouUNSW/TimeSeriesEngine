@@ -8,6 +8,10 @@ import java.util.List;
 
 public interface TimeseriesForecastTaskService {
 
+    String applyTemplate(ForecastTaskSaveRequest request, com.sfkg.timeseries.dto.TemplateOrigin origin);
+
+    void deleteGenerated(String project, String taskId, String templateId);
+
     String saveForecastTask(ForecastTaskSaveRequest request);
 
     String createForecastTask(ForecastTaskSaveRequest request);

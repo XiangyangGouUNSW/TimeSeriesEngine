@@ -23,7 +23,7 @@ public class GlobalExceptionHandler {
 
     private int invalidCode(jakarta.servlet.http.HttpServletRequest request) {
         String path = request.getRequestURI().substring(request.getContextPath().length());
-        if (path.matches("/api/timeseries/(forecast-tasks|forecast-results|anomaly-tasks|anomaly-results|events|decision)(/.*)?"))
+        if (path.matches("/api/timeseries/(forecast-task-templates|anomaly-task-templates|forecast-tasks|forecast-results|anomaly-tasks|anomaly-results|events|decision)(/.*)?"))
             return ApiResult.ANALYSIS_INVALID;
         if (path.matches("/api/timeseries/(semantic|instances|data|statistics|derived-series|window-config)(/.*)?"))
             return ApiResult.DATA_INVALID;
