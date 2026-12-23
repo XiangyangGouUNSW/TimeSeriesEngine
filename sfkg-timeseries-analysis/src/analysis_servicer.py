@@ -158,7 +158,8 @@ class AnalysisServicer(pb_grpc.TimeseriesAnalysisServiceServicer):
             return _ack(request.task_id, False,
                         pb.ANALYSIS_STATUS_INVALID_REQUEST, "未知任务状态")
         ok = self._registry.set_status(pid, request.task_id, local)
-        if not ok:
+        # A cascade may be retried after the first acknowledgement was lost.
+        if not ok and local != TaskStatus.DELETED:
             return _ack(request.task_id, False, pb.ANALYSIS_STATUS_FAILED,
                         "任务不存在")
         # 删除任务时清掉它的模型（生命周期卫生：删任务不该留孤儿模型文件）
