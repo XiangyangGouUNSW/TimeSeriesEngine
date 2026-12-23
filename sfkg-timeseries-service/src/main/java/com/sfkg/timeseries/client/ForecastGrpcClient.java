@@ -141,6 +141,8 @@ public class ForecastGrpcClient {
             protoStatus = AnalysisTaskStatus.TASK_STATUS_ENABLED;
         } else if ("DISABLE".equalsIgnoreCase(status) || "DISABLED".equalsIgnoreCase(status)) {
             protoStatus = AnalysisTaskStatus.TASK_STATUS_DISABLED;
+        } else if ("DELETED".equalsIgnoreCase(status)) {
+            protoStatus = AnalysisTaskStatus.TASK_STATUS_DELETED;
         } else {
             protoStatus = AnalysisTaskStatus.TASK_STATUS_UNSPECIFIED;
         }
@@ -198,6 +200,8 @@ public class ForecastGrpcClient {
             if (resp.getResultsCount() > 0) {
                 var result = resp.getResults(0);
                 vo.setResultId(result.getRunId());
+                if (result.getGeneratedAtMs() > 0) vo.setLastRunTime(java.time.LocalDateTime.ofInstant(
+                        java.time.Instant.ofEpochMilli(result.getGeneratedAtMs()), com.sfkg.timeseries.common.ServiceTime.ZONE_ID));
                 vo.setStatus(result.getStatus().name());
                 vo.setMessage(result.getMessage());
                 vo.setSequenceIds(List.copyOf(result.getSequenceIdsList()));

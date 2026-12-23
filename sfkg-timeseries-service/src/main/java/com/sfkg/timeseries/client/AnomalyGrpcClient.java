@@ -186,6 +186,8 @@ public class AnomalyGrpcClient {
             if (resp.getResultsCount() > 0) {
                 var first = resp.getResults(0);
                 vo.setResultId(first.getRunId());
+                if (first.getGeneratedAtMs() > 0) vo.setLastRunTime(java.time.LocalDateTime.ofInstant(
+                        java.time.Instant.ofEpochMilli(first.getGeneratedAtMs()), com.sfkg.timeseries.common.ServiceTime.ZONE_ID));
                 vo.setStatus(first.getStatus().name());
                 vo.setMessage(first.getMessage());
                 if (first.getFindingsCount() > 0) {

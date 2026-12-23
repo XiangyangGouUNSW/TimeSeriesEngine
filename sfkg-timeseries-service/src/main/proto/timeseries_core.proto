@@ -7,7 +7,13 @@ option java_package = "com.sfkg.timeseries.grpc";
 
 // ── Core service: Java → C++ engine ───────────────────────────────
 
+message DeleteSequencesRequest {
+  string project_id = 1;
+  repeated string sequence_ids = 2;
+}
+
 service TimeseriesCoreService {
+  rpc deleteSequences (DeleteSequencesRequest) returns (SyncConfigResponse);
   rpc syncInstanceConfigs (SyncInstanceConfigsRequest) returns (SyncConfigResponse);
   rpc syncConstraints (SyncConstraintsRequest) returns (SyncConfigResponse);
   rpc syncRelations (SyncRelationsRequest) returns (SyncConfigResponse);

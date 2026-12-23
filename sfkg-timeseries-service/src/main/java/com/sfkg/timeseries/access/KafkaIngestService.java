@@ -108,13 +108,16 @@ class KafkaIngestService {
             points.add(p);
         }
         // No registration or write until every point is valid.
-        if (runtime.id() != null) catalog.register(runtime,id,new Device(runtime.id(),product,device,name,null,null,null));
+        String actual = runtime.id() == null ? id :
+                catalog.register(runtime,id,new Device(runtime.id(),product,device,name,null,null,null));
+        configs.values().forEach(c -> c.setDeviceInstanceId(actual));
         manager.ensureTableLoaded(CachedTable.INSTANCE_CONFIG);
         configs.values().forEach(this::ensure);
         var batch = new TimeseriesDataSaveRequest();
         batch.setProjectId(project); batch.setPoints(points);
         if (!String.valueOf(points.size()).equals(data.saveTimeseriesData(batch,true)))
             throw new Failure(502,"Service did not confirm every point");
+        if (runtime.id() != null) catalog.confirmed(project,actual);
         return points.size();
     }
 

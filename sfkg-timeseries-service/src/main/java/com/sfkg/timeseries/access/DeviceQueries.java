@@ -19,6 +19,9 @@ class DeviceQueries {
     private final TimeseriesEventService events;
     private final TimeseriesSemanticService semantic;
 
+    private final com.sfkg.timeseries.client.ForecastGrpcClient forecastResults;
+    private final com.sfkg.timeseries.client.AnomalyGrpcClient anomalyResults;
+
     static boolean match(String keyword,String... values) {
         return Arrays.stream(values).anyMatch(s -> s != null && s.toLowerCase(Locale.ROOT).contains(keyword.toLowerCase(Locale.ROOT)));
     }
@@ -69,9 +72,15 @@ class DeviceQueries {
         return cards.values().stream().filter(c -> (!unbound || !c.bound()) && c.matches(keyword)).toList();
     }
 
-    static com.fasterxml.jackson.databind.node.ObjectNode tableView(com.fasterxml.jackson.databind.node.ObjectNode row) {
+    com.fasterxml.jackson.databind.node.ObjectNode tableView(String project,com.fasterxml.jackson.databind.node.ObjectNode row) {
         String linked = row.path("ontologyObjectName").asText("");
-        return row.deepCopy().put("displayName", linked.isBlank() ? row.path("name").asText() : linked);
+        var view = row.deepCopy();
+        view.path("attributes").fields().forEachRemaining(e -> {
+            if (e.getValue().path("displayName").asText("").isBlank())
+                ((com.fasterxml.jackson.databind.node.ObjectNode)e.getValue()).put("displayName",e.getKey());
+        });
+        view.put("referenced",catalog.referenced(project,row.get("id").asText()));
+        return view.put("displayName", linked.isBlank() ? row.path("name").asText() : linked);
     }
 
     List<Map<String,Object>> tree(String project,String keyword,boolean unboundTables,boolean unboundDevices) {
@@ -86,7 +95,7 @@ class DeviceQueries {
             if (!tableMatch) devices = devices.stream().filter(c -> c.matches(keyword)).toList();
             if (devices.isEmpty() && (!tableMatch || unboundDevices)) continue;
             Map<String,Object> node = new LinkedHashMap<>();
-            tableView(row).fields().forEachRemaining(e -> node.put(e.getKey(),JSON.convertValue(e.getValue(),Object.class)));
+            tableView(project,row).fields().forEachRemaining(e -> node.put(e.getKey(),JSON.convertValue(e.getValue(),Object.class)));
             node.put("children",devices);
             result.add(node);
         }
@@ -114,11 +123,38 @@ class DeviceQueries {
             }
         }
         if (!"events".equals(section)) {
-            result.put("forecastTasks",keys.isEmpty()?List.of():forecasts.listForecastTasks(taskQuery(project)).stream()
+            List<ForecastTaskVO> forecast = keys.isEmpty()?List.of():forecasts.listForecastTasks(taskQuery(project)).stream()
                     .filter(t -> !Collections.disjoint(keys,ids(t.getForecastObjects()))
-                            || !Collections.disjoint(keys,ids(t.getFeatureSequenceIds()))).toList());
-            result.put("anomalyTasks",keys.isEmpty()?List.of():anomalies.listAnomalyTasks(taskQuery(project)).stream()
-                    .filter(t -> !Collections.disjoint(keys,ids(t.getSequenceIds()))).toList());
+                            || !Collections.disjoint(keys,ids(t.getFeatureSequenceIds()))).toList();
+            List<AnomalyTaskVO> anomaly = keys.isEmpty()?List.of():anomalies.listAnomalyTasks(taskQuery(project)).stream()
+                    .filter(t -> !Collections.disjoint(keys,ids(t.getSequenceIds()))).toList();
+            result.put("forecastTasks",forecast);
+            result.put("anomalyTasks",anomaly);
+            if (!forecast.isEmpty() || !anomaly.isEmpty()) {
+                Map<String,Integer> counts = new HashMap<>();
+                for (var event : projectEvents(project))
+                    if (event.getTaskId()!=null) counts.merge(event.getTaskId(),1,Integer::sum);
+                for (var t : forecast) {
+                    t.setEventCount(counts.getOrDefault(t.getTaskId(),0));
+                    var query = new ForecastResultQueryRequest();
+                    query.setProjectId(project);
+                    query.setTaskId(t.getTaskId());
+                    var last = forecastResults.queryForecastResult(query);
+                    t.setLastRunId(last.getResultId());
+                    t.setLastRunStatus(last.getStatus());
+                    t.setLastRunTime(last.getLastRunTime());
+                }
+                for (var t : anomaly) {
+                    t.setEventCount(counts.getOrDefault(t.getTaskId(),0));
+                    var query = new AnomalyResultQueryRequest();
+                    query.setProjectId(project);
+                    query.setTaskId(t.getTaskId());
+                    var last = anomalyResults.queryAnomalyResult(query);
+                    t.setLastRunId(last.getResultId());
+                    t.setLastRunStatus(last.getStatus());
+                    t.setLastRunTime(last.getLastRunTime());
+                }
+            }
         }
         if (!"tasks".equals(section)) {
             var e = new EventQueryRequest();
@@ -127,20 +163,41 @@ class DeviceQueries {
         }
         return result;
     }
+    private List<EventListVO> projectEvents(String project) {
+        var query = new EventQueryRequest();
+        query.setProjectId(project);
+        return events.listEvents(query);
+    }
+
     Map<String,Object> overview(String project) {
         var f = forecasts.listForecastTasks(taskQuery(project));
         var a = anomalies.listAnomalyTasks(taskQuery(project));
-        var used = new HashSet<String>();
-        f.forEach(t -> { used.addAll(ids(t.getForecastObjects())); used.addAll(ids(t.getFeatureSequenceIds())); });
-        a.forEach(t -> used.addAll(ids(t.getSequenceIds())));
-        var devices = cards(project,"",false).stream().filter(c -> c.sequences.stream()
-                .anyMatch(s -> used.contains(s.getSequenceId()))).toList();
+        var devices = cards(project,"",false);
+        var sampled = catalog.sampled(project);
+        Map<String,Card> owners = new HashMap<>();
+        for (var card : devices)
+            for (var seq : card.sequences) owners.put(seq.getSequenceId(),card);
+        Map<Card,Integer> planCounts = new HashMap<>(), eventCounts = new HashMap<>();
+        // Count a task or event once per device, even when multiple points match.
+        for (var t : f) java.util.stream.Stream.concat(ids(t.getForecastObjects()).stream(),ids(t.getFeatureSequenceIds()).stream())
+                .map(owners::get).filter(Objects::nonNull).distinct().forEach(c -> planCounts.merge(c,1,Integer::sum));
+        for (var t : a) ids(t.getSequenceIds()).stream().map(owners::get).filter(Objects::nonNull)
+                .distinct().forEach(c -> planCounts.merge(c,1,Integer::sum));
+        for (var event : projectEvents(project)) ids(event.getRelatedSequences()).stream().map(owners::get)
+                .filter(Objects::nonNull).distinct().forEach(c -> eventCounts.merge(c,1,Integer::sum));
+        for (var c : devices) {
+            int count = planCounts.getOrDefault(c,0);
+            c.metadata.put("planCount",count);
+            c.metadata.put("eventCount",eventCounts.getOrDefault(c,0));
+            c.metadata.put("deviceStatus",!sampled.contains(c.deviceInstanceId) ? "NO_DATA" :
+                    count==0 ? "NO_TASK" : "ANALYZABLE");
+        }
         var categories = new CategoryQueryRequest();
         categories.setProjectId(project);
         var groups = new ConstraintQueryRequest();
         groups.setProjectId(project);
         var tables = catalog.rows(project,TABLE).stream()
-                .map(row -> JSON.convertValue(tableView(row), Object.class)).toList();
+                .map(row -> JSON.convertValue(tableView(project,row), Object.class)).toList();
         return Map.of("superTables",tables,
                 "devices",devices,"deviceCount",devices.size(),
                 "deviceIds",devices.stream().map(c -> c.deviceInstanceId).sorted().toList(),

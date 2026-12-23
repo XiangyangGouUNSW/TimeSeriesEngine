@@ -50,8 +50,10 @@ class AccessMigrationTests {
         data = mock(TimeseriesDataService.class);
         ingest = new KafkaIngestService(catalog,instances,data,mock(TimeseriesMemoryCache.class),mock(TimeseriesCacheManager.class));
         var queries = new DeviceQueries(catalog,instances,mock(TimeseriesForecastTaskService.class),
-                mock(TimeseriesAnomalyTaskService.class),mock(TimeseriesEventService.class),mock(TimeseriesSemanticService.class));
-        mvc = MockMvcBuilders.standaloneSetup(new AccessController(catalog,ingest,queries)).build();
+                mock(TimeseriesAnomalyTaskService.class),mock(TimeseriesEventService.class),mock(TimeseriesSemanticService.class),
+                mock(com.sfkg.timeseries.client.ForecastGrpcClient.class),mock(com.sfkg.timeseries.client.AnomalyGrpcClient.class));
+        mvc = MockMvcBuilders.standaloneSetup(new AccessController(catalog,ingest,queries,
+                new DeviceCascade(catalog,null,mock(TimeseriesMemoryCache.class),null,null,null,null,null))).build();
     }
     void create() throws Exception {
         mvc.perform(post(BASE+"/super-tables/pump").contentType("application/json").content(TABLE_BODY))
@@ -103,6 +105,52 @@ class AccessMigrationTests {
         assertEquals(1,catalog.enabledTasks().size());
         mvc.perform(get(BASE+"/overview?projectId=bad!")).andExpect(status().isOk()).andExpect(jsonPath("$.code").value(3001002)).andExpect(jsonPath("$.data").value(org.hamcrest.Matchers.nullValue()));
     }
+    @Test void preregistrationSurvivesIngestAndLocksBindings() throws Exception {
+        create();
+        String body = """
+                {"deviceKey":"p01","productKey":"pump","ontologyInstanceId":"node","ontologyInstanceName":"One"}
+                """;
+        mvc.perform(post(BASE+"/devices").contentType("application/json").content(body))
+                .andExpect(jsonPath("$.data.name").value("p01"));
+        String id = catalog.rows("demo",DEVICE).get(0).get("id").asText();
+        mvc.perform(post(BASE+"/devices").contentType("application/json").content(body))
+                .andExpect(jsonPath("$.code").value(3002003));
+        mvc.perform(get(BASE+"/overview")).andExpect(jsonPath("$.data.devices[0].deviceStatus").value("NO_DATA"));
+        when(data.saveTimeseriesData(any(),eq(true))).thenReturn("1");
+        mvc.perform(post(BASE+"/kafka/ingest?taskId=inlet").contentType("application/json").content(MESSAGE))
+                .andExpect(jsonPath("$.data.storedPoints").value(1));
+        assertEquals("inlet",open().get("demo",DEVICE,id).path("taskId").asText());
+        assertEquals(1,catalog.rows("demo",DEVICE).size());
+        verify(instances).createInstanceConfig(argThat(c -> id.equals(c.getDeviceInstanceId())));
+        mvc.perform(get(BASE+"/overview")).andExpect(jsonPath("$.data.devices[0].deviceStatus").value("NO_TASK"));
+        mvc.perform(put(BASE+"/devices/"+id).contentType("application/json").content("""
+                {"ontologyInstanceId":null,"ontologyInstanceName":null}
+                """)).andExpect(jsonPath("$.code").value(3002003));
+    }
+
+    @Test void partialTagChangesAndEmptyDeletion() throws Exception {
+        mvc.perform(post(BASE+"/super-tables/fan").contentType("application/json").content("""
+                {"tags":{"location":"STRING","floor":"INT64","enabled":"BOOL"},
+                 "attributes":{"speed":{"dataType":"double","seriesKind":"CONTINUOUS","description":"RPM"}}}
+                """)).andExpect(jsonPath("$.data.name").value("fan"));
+        mvc.perform(get(BASE+"/super-tables/fan")).andExpect(jsonPath("$.data.referenced").value(false))
+                .andExpect(jsonPath("$.data.attributes.speed.displayName").value("speed"));
+        mvc.perform(post(BASE+"/devices").contentType("application/json").content("""
+                {"productKey":"fan","deviceKey":"D1","tags":{"location":"","floor":"9223372036854775807"}}
+                """)).andExpect(jsonPath("$.code").value(0));
+        String url = BASE+"/devices/"+catalog.rows("demo",DEVICE).get(0).get("id").asText();
+        mvc.perform(put(url).contentType("application/json").content("""
+                {"tags":{"floor":null,"enabled":false}}
+                """)).andExpect(jsonPath("$.data.tags.location").value(""))
+                .andExpect(jsonPath("$.data.tags.enabled").value(false))
+                .andExpect(jsonPath("$.data.tags.floor").doesNotExist());
+        mvc.perform(put(url).contentType("application/json").content("""
+                {"tags":{"floor":"9223372036854775808"}}
+                """)).andExpect(jsonPath("$.code").value(3002002));
+        mvc.perform(delete(url)).andExpect(jsonPath("$.code").value(0));
+        assertTrue(catalog.rows("demo",DEVICE).isEmpty());
+    }
+
     @Test void roundTrip() throws Exception {
         create();
         mvc.perform(post(BASE+"/super-tables/pump/from-ontology").contentType("application/json").content(TABLE_BODY))

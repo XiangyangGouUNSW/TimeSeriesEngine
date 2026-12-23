@@ -25,4 +25,8 @@ public class AnomalyTaskVO {
     private LocalDateTime updateTime;
     private String createUser;
     private String updateUser;
+    private Integer eventCount;
+    private String lastRunId;
+    private String lastRunStatus;
+    private java.time.LocalDateTime lastRunTime;
 }

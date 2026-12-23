@@ -13,7 +13,10 @@ class AccessController {
     private final KafkaIngestService ingest;
     private final DeviceQueries queries;
 
-    AccessController(AccessCatalog catalog, KafkaIngestService ingest, DeviceQueries queries) {
+    private final DeviceCascade cascade;
+
+    AccessController(AccessCatalog catalog, KafkaIngestService ingest, DeviceQueries queries, DeviceCascade cascade) {
+        this.cascade = cascade;
         this.catalog = catalog;
         this.ingest = ingest;
         this.queries = queries;
@@ -68,22 +71,22 @@ class AccessController {
         String project = catalog.project(projectId);
         return ok(catalog.rows(project,TABLE).stream().filter(t -> (!unbound || t.path("ontologyObjectId").asText("").isEmpty())
                 && DeviceQueries.match(keyword,t.path("name").asText(),t.path("id").asText(),t.path("ontologyObjectName").asText(null)))
-                .map(DeviceQueries::tableView).toList());
+                .map(row -> queries.tableView(project,row)).toList());
     }
 
     @GetMapping("/super-tables/{key}")
     Object getTable(@RequestParam(required=false) String projectId, @PathVariable String key) {
-        String project = catalog.project(projectId); return ok(DeviceQueries.tableView(catalog.get(project,TABLE,key))); }
+        String project = catalog.project(projectId); return ok(queries.tableView(project,catalog.get(project,TABLE,key))); }
 
     @PostMapping("/super-tables/{key}")
     Object createTable(@RequestParam(required=false) String projectId, @PathVariable String key,@RequestBody Map<String,Object> body) {
         String project = requestProject(projectId,body);
-        return ok(catalog.save(project,TABLE,key,parse(body,Table.class),true,false));
+        return ok(catalog.saveTable(project,key,body,true,false));
     }
     @PutMapping("/super-tables/{key}")
     Object updateTable(@RequestParam(required=false) String projectId, @PathVariable String key,@RequestBody Map<String,Object> body) {
         String project = requestProject(projectId,body);
-        return ok(catalog.save(project,TABLE,key,parse(body,Table.class),false,false));
+        return ok(catalog.saveTable(project,key,body,false,false));
     }
     @DeleteMapping("/super-tables/{key}")
     Object deleteTable(@RequestParam(required=false) String projectId, @PathVariable String key) {
@@ -116,23 +119,28 @@ class AccessController {
     @PostMapping("/super-tables/{key}/from-ontology")
     Object publish(@RequestParam(required=false) String projectId, @PathVariable String key,@RequestBody Map<String,Object> body) {
         String project = requestProject(projectId,body);
-        var table = parse(body,Table.class);
-        text(table.ontologyVersionId(),"ontologyVersionId");
-        text(table.ontologyObjectId(),"ontologyObjectId");
-        return ok(catalog.save(project,TABLE,key,table,true,true));
+        return ok(catalog.saveTable(project,key,body,true,true));
     }
     @PostMapping("/devices")
     Object createDevice(@RequestParam(required=false) String projectId, @RequestBody Map<String,Object> body) {
         String project = requestProject(projectId,body);
-        var d = parse(body,Device.class);
-        String source = catalog.get(project,TASK,d.taskId()).path("dataSourceId").asText();
-        String id = "kafka-device-" + stableId(project,source,d.productKey(),d.deviceKey());
-        return ok(catalog.save(project,DEVICE,id,d,true,false));
+        return ok(catalog.createDevice(project,body));
     }
     @PutMapping("/devices/{key}")
     Object updateDevice(@RequestParam(required=false) String projectId, @PathVariable String key,@RequestBody Map<String,Object> body) {
         String project = requestProject(projectId,body);
-        return ok(catalog.save(project,DEVICE,key,parse(body,Device.class),false,false));
+        return ok(catalog.updateDevice(project,key,body));
+    }
+    @GetMapping("/devices/{key}/delete-impact")
+    Object impact(@RequestParam(required=false) String projectId,@PathVariable String key) {
+        return ok(cascade.preview(catalog.project(projectId),key));
+    }
+
+    @DeleteMapping("/devices/{key}")
+    Object deleteDevice(@RequestParam(required=false) String projectId,@PathVariable String key) {
+        String project = catalog.project(projectId);
+        cascade.delete(project,key);
+        return ok(null);
     }
     @GetMapping("/devices")
     Object devices(@RequestParam(required=false) String projectId, @RequestParam(defaultValue="") String keyword,@RequestParam(defaultValue="false") boolean unbound) {
@@ -178,7 +186,11 @@ class AccessController {
                 case "task already exists" -> "接入任务已存在";
                 case "Kafka task is disabled" -> "接入任务已停用";
                 case "Duplicate group and topic" -> "消费组与主题组合已存在";
-                default -> "配置冲突，请检查重复标识或已有引用";
+                case "Device already bound to another task" -> "设备已绑定其他接入任务";
+                case "Duplicate deviceKey in product" -> "该超级表下设备编码已存在";
+                case "Graph deletion unavailable" -> "图谱持久化未提供级联删除，已拒绝删除设备";
+                case "Missing sequence mapping" -> "设备缺少历史测点映射，不能安全删除";
+                default -> reason.startsWith("Cannot change ") ? "已接入数据，不允许解除或更换已有绑定" : "配置冲突，请检查重复标识或已有引用";
             };
             return ResponseEntity.ok(ApiResult.fail(ApiResult.CONFLICT, msg));
         }
@@ -189,7 +201,9 @@ class AccessController {
             case "Unconfigured productKey" -> "设备类别未在接入任务中配置";
             case "Invalid properties JSON" -> "设备属性不是有效的 JSON";
             case "Invalid device.prop.ts" -> "设备采样时间格式错误";
-            default -> reason.startsWith("Unconfigured property ") ? "未配置测点属性：" + reason.substring(22)
+            case "Undeclared or invalid tag" -> "标签未在超级表定义或值类型不匹配";
+            default -> reason.startsWith("Unknown tag ") ? "未定义标签：" + reason.substring(12)
+                    : reason.startsWith("Unconfigured property ") ? "未配置测点属性：" + reason.substring(22)
                     : "接入参数不合法，请检查超级表、任务配置和采样值类型";
         };
         return ResponseEntity.ok(ApiResult.fail(ApiResult.ACCESS_INVALID, msg));

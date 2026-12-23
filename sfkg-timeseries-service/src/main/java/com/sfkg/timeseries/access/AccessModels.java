@@ -56,14 +56,15 @@ final class AccessModels {
     }
 
     record Attribute(String categoryId, String dataType, String seriesKind, String unit,
-                     long samplingIntervalMs, String graphAttributeName, String propertyIri) {
+                     Long samplingIntervalMs, String graphAttributeName, String propertyIri,
+                     String displayName, String description) {
         Attribute {
             if (categoryId != null && categoryId.isBlank()) categoryId = null;
             dataType = EnumValues.dataType(text(dataType, "dataType"));
             seriesKind = EnumValues.seriesKind(text(seriesKind, "seriesKind"));
             check(EnumValues.DATA_TYPES.contains(dataType), "Invalid dataType");
             check(EnumValues.SERIES_KINDS.contains(seriesKind), "Invalid seriesKind");
-            check(unit != null && samplingIntervalMs > 0, "Invalid unit or samplingIntervalMs");
+            check(samplingIntervalMs == null || samplingIntervalMs > 0, "Invalid samplingIntervalMs");
         }
     }
     record Table(String name, String ontologyVersionId, String ontologyObjectId, String ontologyObjectName, String timestampColumn,
@@ -84,14 +85,21 @@ final class AccessModels {
                   Map<String,Object> tags, String ontologyInstanceId, String ontologyInstanceName) {
         Device {
             if (ontologyInstanceId == null || ontologyInstanceId.isBlank()) ontologyInstanceName = null;
-            key(taskId); text(productKey,"productKey"); text(deviceKey,"deviceKey"); text(name,"name");
+            if (taskId != null) key(taskId);
+            text(productKey,"productKey"); text(deviceKey,"deviceKey"); text(name,"name");
             tags = tags == null ? Map.of() : tags;
+        }
+        private static boolean validInteger(Object value) {
+            if (value instanceof Integer || value instanceof Long) return true;
+            if (!(value instanceof String s) || !s.matches("-?[0-9]+")) return false;
+            try { Long.parseLong(s); return true; }
+            catch (NumberFormatException ex) { return false; }
         }
         boolean matches(Table table) {
             return tags.entrySet().stream().allMatch(e -> switch(table.tags.getOrDefault(e.getKey(),"")) {
                 case "BOOL" -> e.getValue() instanceof Boolean;
-                case "INT64" -> e.getValue() instanceof Integer || e.getValue() instanceof Long;
-                case "DOUBLE" -> e.getValue() instanceof Number;
+                case "INT64" -> validInteger(e.getValue());
+                case "DOUBLE" -> e.getValue() instanceof Number n && Double.isFinite(n.doubleValue());
                 case "STRING" -> e.getValue() instanceof String;
                 default -> false;
             });

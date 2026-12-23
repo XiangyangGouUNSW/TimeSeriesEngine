@@ -8,6 +8,7 @@ import lombok.Data;
 public class AnomalyResultVO {
 
     private String projectId;
+    private java.time.LocalDateTime lastRunTime;
     private String resultId;
     private String taskId;
     private String sequenceId;

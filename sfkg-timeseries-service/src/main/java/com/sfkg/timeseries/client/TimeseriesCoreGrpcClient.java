@@ -97,6 +97,14 @@ public class TimeseriesCoreGrpcClient {
     private final GrpcClientProperties grpcClientProperties;
     private final ObjectMapper objectMapper;
     private final TimeseriesMemoryCache memoryCache;
+
+    public interface DeviceSamples {
+        boolean recorded(String project, String device);
+        void confirmed(String project, String device);
+    }
+
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private DeviceSamples deviceSamples;
     private final GrpcChannelRegistry channelRegistry;
     private final TimeseriesConstraintExpansionResolver constraintExpansionResolver;
     private final TimeseriesRelationExpansionResolver relationExpansionResolver;
@@ -121,6 +129,15 @@ public class TimeseriesCoreGrpcClient {
     }
 
     // ── instance config ────────────────────────────────────────────────
+
+    public SyncResult deleteSequences(String project, java.util.Set<String> ids) {
+        String address = grpcClientProperties.getCoreAddress();
+        if (!grpcClientProperties.isCoreEnabled() || isBlank(address))
+            return SyncResult.fail("Core unavailable");
+        var request = com.sfkg.timeseries.grpc.DeleteSequencesRequest.newBuilder()
+                .setProjectId(project).addAllSequenceIds(ids).build();
+        return callCoreSync(address, stub -> stub.deleteSequences(request), "deleteSequences");
+    }
 
     public SyncResult syncInstanceConfig(TimeseriesInstanceConfig config) {
         if (!grpcClientProperties.isCoreEnabled()) {
@@ -598,7 +615,21 @@ public class TimeseriesCoreGrpcClient {
             reqBuilder.addPoints(pointBuilder.build());
         }
         LOG.info("[{}] -> ingestData points={} at {}", SERVICE_NAME, request.getPoints().size(), address);
-        return callCoreIngest(address, reqBuilder.setWaitForStorage(waitForStorage).build());
+        // Only the first batch for a device needs a storage acknowledgement.
+        record DeviceKey(String project, String device) {}
+        var pending = new java.util.HashSet<DeviceKey>();
+        if (deviceSamples != null) {
+            reqBuilder.getPointsList().stream().filter(p -> !p.getSequenceId().isBlank())
+                    .map(p -> java.util.Map.entry(p.getProjectId(), p.getSequenceId())).distinct()
+                    .forEach(key -> memoryCache.getInstanceConfig(key.getKey(), key.getValue()).ifPresent(instance -> {
+                        String id = instance.getDeviceInstanceId();
+                        if (id != null && !id.isBlank() && !deviceSamples.recorded(key.getKey(), id))
+                            pending.add(new DeviceKey(key.getKey(), id));
+                    }));
+        }
+        var result = callCoreIngest(address, reqBuilder.setWaitForStorage(waitForStorage || !pending.isEmpty()).build());
+        if (result.isSuccess()) pending.forEach(d -> deviceSamples.confirmed(d.project(), d.device()));
+        return result;
     }
 
     private TimeseriesValue buildTimeseriesValue(TimeseriesDataSaveRequest.IngestPointDTO p) {

@@ -15,4 +15,10 @@ public class EventListVO {
     private String eventLevel;
     private String handleStatus;
     private LocalDateTime eventTime;
+    private String taskId;
+    private java.util.List<String> relatedSequences;
+    private java.util.List<String> relatedRules;
+    private Long windowStartMs;
+    private Long windowEndMs;
+    private String confirmStatus;
 }

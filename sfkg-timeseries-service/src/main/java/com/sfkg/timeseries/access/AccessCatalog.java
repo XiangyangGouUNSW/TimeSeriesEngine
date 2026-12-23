@@ -10,7 +10,7 @@ import java.sql.*;
 import java.util.*;
 
 @Service
-class AccessCatalog {
+class AccessCatalog implements com.sfkg.timeseries.client.TimeseriesCoreGrpcClient.DeviceSamples {
     private final String db;
     private final Path file;
     private final String configuredProject;
@@ -125,7 +125,7 @@ class AccessCatalog {
             p.setString(1,project); p.setString(2,kind); p.setString(3,id);
             if (value != null) p.setString(4,value.toString());
             p.executeUpdate();
-            if (!DEVICE.equals(kind)) revision++;
+            if (TASK.equals(kind) || TABLE.equals(kind)) revision++;
         } catch (SQLException e) { throw new Failure(503,"Cannot update catalog"); }
     }
     synchronized ObjectNode save(String project,String kind,String id,Object value,boolean create,boolean published) {
@@ -153,12 +153,15 @@ class AccessCatalog {
             for (var d : rows(project,DEVICE)) if (id.equals(d.path("taskId").asText()))
                 conflict(t.productKeys().contains(d.path("productKey").asText()),"Existing devices use the product");
         } else if (value instanceof Device d) {
-            var task = decode(get(project,TASK,d.taskId()),Task.class);
-            check(task.productKeys().contains(d.productKey()),"Product is not assigned to task");
+            if (d.taskId() != null) {
+                var task = decode(get(project,TASK,d.taskId()),Task.class);
+                check(task.productKeys().contains(d.productKey()),"Product is not assigned to task");
+            }
+            if (create) conflict(findDevice(project,d.productKey(),d.deviceKey()) == null,"Duplicate deviceKey in product");
             check(d.matches(decode(get(project,TABLE,d.productKey()),Table.class)),"Undeclared or invalid tag");
             if (old != null) {
                 var prior = decode(old,Device.class);
-                conflict(prior.deviceKey().equals(d.deviceKey()) && prior.taskId().equals(d.taskId())
+                conflict(prior.deviceKey().equals(d.deviceKey()) && Objects.equals(prior.taskId(),d.taskId())
                         && prior.productKey().equals(d.productKey()),"Device identity is immutable");
             }
         } else if (value instanceof Table table && old != null) {
@@ -173,13 +176,18 @@ class AccessCatalog {
         write(project,kind,id,body);
         return body.put("id",id);
     }
-    private boolean referenced(String project,String key) {
+    synchronized boolean referenced(String project,String key) {
         return rows(project,TASK).stream().anyMatch(n -> decode(n,Task.class).productKeys().contains(key));
     }
     synchronized void delete(String project,String kind,String id) {
         get(project,kind,id);
-        if (TABLE.equals(kind)) conflict(!referenced(project,id),"Super table is referenced");
+        if (TABLE.equals(kind)) conflict(!referenced(project,id) && rows(project,DEVICE).stream()
+                .noneMatch(d -> id.equals(d.path("productKey").asText())),"Super table is referenced");
         if (TASK.equals(kind)) conflict(rows(project,DEVICE).stream().noneMatch(n -> id.equals(n.path("taskId").asText())),"Task has devices");
+        if (DEVICE.equals(kind)) {
+            write(project,"sampled",id,null);
+            confirmedDevices.remove(new TaskKey(project,id));
+        }
         write(project,kind,id,null);
     }
     synchronized RuntimeTask resolve(String project,String id) {
@@ -202,13 +210,110 @@ class AccessCatalog {
         allow(t.brokers());
         return new RuntimeTask(project,id,t,products,revision);
     }
-    synchronized void register(RuntimeTask runtime,String id,Device device) {
+    private ObjectNode findDevice(String project,String product,String device) {
+        return rows(project,DEVICE).stream().filter(d -> product.equals(d.path("productKey").asText())
+                && device.equals(d.path("deviceKey").asText())).findFirst().orElse(null);
+    }
+
+    synchronized Set<String> sampled(String project) {
+        Set<String> result = new HashSet<>();
+        for (var row : rows(project,"sampled")) result.add(row.get("id").asText());
+        return result;
+    }
+
+    private final Set<TaskKey> confirmedDevices = java.util.concurrent.ConcurrentHashMap.newKeySet();
+
+    @Override public boolean recorded(String project,String id) {
+        return confirmedDevices.contains(new TaskKey(project,id));
+    }
+
+    @Override public synchronized void confirmed(String project,String id) {
+        if (recorded(project,id)) return;
+        if (select(project,"sampled",id).isEmpty()) write(project,"sampled",id,JSON.createObjectNode());
+        confirmedDevices.add(new TaskKey(project,id));
+    }
+
+    private static void mergeBinding(ObjectNode old, Map<String,Object> body, boolean locked, String... fields) {
+        for (String field : fields) {
+            if (!body.containsKey(field)) {
+                if (old != null && old.hasNonNull(field)) body.put(field,old.get(field).asText());
+                continue;
+            }
+            Object next = body.get(field);
+            check(next == null || next instanceof String s && !s.isBlank(),"Invalid "+field);
+            if (locked && old.hasNonNull(field) && !field.endsWith("Name"))
+                conflict(old.get(field).asText().equals(next),"Cannot change "+field+" after ingestion");
+        }
+    }
+
+    synchronized ObjectNode saveTable(String project,String id,Map<String,Object> body,boolean create,boolean publish) {
+        var old = create ? null : get(project,TABLE,id);
+        if (create && !body.containsKey("name")) body.put("name",id);
+        var sampled = sampled(project);
+        boolean locked = !create && rows(project,DEVICE).stream().anyMatch(d ->
+                id.equals(d.path("productKey").asText()) && sampled.contains(d.path("id").asText()));
+        mergeBinding(old,body,locked,"ontologyVersionId","ontologyObjectId","ontologyObjectName","graphId");
+        var table = parse(body,Table.class);
+        if (publish) {
+            text(table.ontologyVersionId(),"ontologyVersionId");
+            text(table.ontologyObjectId(),"ontologyObjectId");
+        }
+        return save(project,TABLE,id,table,create,publish);
+    }
+
+    synchronized ObjectNode createDevice(String project,Map<String,Object> body) {
+        if (!body.containsKey("name")) body.put("name",body.get("deviceKey"));
+        mergeBinding(null,body,false,"ontologyInstanceId","ontologyInstanceName");
+        var d = parse(body,Device.class);
+        String source = d.taskId()==null ? "" : get(project,TASK,d.taskId()).path("dataSourceId").asText();
+        String id = "kafka-device-" + stableId(project,source,d.productKey(),d.deviceKey());
+        return save(project,DEVICE,id,d,true,false);
+    }
+
+    synchronized ObjectNode updateDevice(String project,String id,Map<String,Object> body) {
+        var old = get(project,DEVICE,id);
+        var prior = decode(old,Device.class);
+        for (String k : List.of("taskId","productKey","deviceKey")) {
+            Object original = old.path(k).asText(null);
+            conflict(!body.containsKey(k) || Objects.equals(original,body.get(k)),k+" is immutable");
+            body.put(k,original);
+        }
+        if (!body.containsKey("name")) body.put("name",prior.name());
+        boolean clear = body.containsKey("ontologyInstanceId") && body.get("ontologyInstanceId")==null
+                || body.containsKey("ontologyInstanceName") && body.get("ontologyInstanceName")==null;
+        if (clear) check(body.containsKey("ontologyInstanceId") && body.containsKey("ontologyInstanceName")
+                && body.get("ontologyInstanceId")==null && body.get("ontologyInstanceName")==null,"Clear both instance fields together");
+        mergeBinding(old,body,!select(project,"sampled",id).isEmpty(),"ontologyInstanceId","ontologyInstanceName");
+        var tags = new LinkedHashMap<>(prior.tags());
+        if (body.containsKey("tags")) {
+            check(body.get("tags") instanceof Map,"Invalid tags");
+            var table = decode(get(project,TABLE,prior.productKey()),Table.class);
+            ((Map<?,?>)body.get("tags")).forEach((k,v) -> {
+                check(table.tags().containsKey(k),"Unknown tag "+k);
+                if (v==null) tags.remove(k); else tags.put((String)k,v);
+            });
+        }
+        body.put("tags",tags);
+        return save(project,DEVICE,id,parse(body,Device.class),false,false);
+    }
+
+    synchronized String register(RuntimeTask runtime,String id,Device device) {
         String project = runtime.project();
         if (runtime.revision() != revision) {
             var current = resolve(project,runtime.id());
             conflict(current.task().equals(runtime.task()) && current.products().equals(runtime.products()),
                     "Task configuration changed");
         }
-        if (select(project,DEVICE,id).isEmpty()) save(project,DEVICE,id,device,true,false);
+        var existing = findDevice(project,device.productKey(),device.deviceKey());
+        if (existing == null) {
+            save(project,DEVICE,id,device,true,false);
+            return id;
+        }
+        String actual = existing.remove("id").asText();
+        if (!existing.hasNonNull("taskId")) {
+            existing.put("taskId",runtime.id());
+            write(project,DEVICE,actual,existing);
+        } else conflict(runtime.id().equals(existing.get("taskId").asText()),"Device already bound to another task");
+        return actual;
     }
 }
