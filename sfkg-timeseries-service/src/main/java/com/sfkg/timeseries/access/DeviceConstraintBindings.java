@@ -42,6 +42,11 @@ public class DeviceConstraintBindings {
     // Resolve only devices registered under the product in this project. For Kafka
     // prefer the deterministic identity, even when a graph rename hides the raw key.
     public Map<String,Map<String,String>> expand(TimeseriesConstraint c,TimeseriesMemoryCache cache) {
+        return expand(c, cache, cache.listConstraints(c.getProjectId()));
+    }
+
+    public Map<String,Map<String,String>> expand(TimeseriesConstraint c, TimeseriesMemoryCache cache,
+            Collection<TimeseriesConstraint> siblings) {
         String project = c.getProjectId();
         Map<String,Map<String,String>> result = new TreeMap<>();
         var table = AccessCatalog.decode(catalog.get(project,TABLE,c.getProductKey()),Table.class);
@@ -52,7 +57,7 @@ public class DeviceConstraintBindings {
         }
         Set<String> required = new LinkedHashSet<>(c.getVariableMapping().values());
         if (c.getRuleSetId() != null && !c.getRuleSetId().isBlank()) {
-            for (var sibling : cache.listConstraints(project))
+            for (var sibling : siblings)
                 if (c.getProductKey().equals(sibling.getProductKey()) && c.getRuleSetId().equals(sibling.getRuleSetId()))
                     required.addAll(sibling.getVariableMapping().values());
         }

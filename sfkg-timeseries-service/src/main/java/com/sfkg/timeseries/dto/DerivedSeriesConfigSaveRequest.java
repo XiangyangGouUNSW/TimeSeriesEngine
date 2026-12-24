@@ -15,6 +15,14 @@ public class DerivedSeriesConfigSaveRequest {
         private boolean enabled;
         private LinearCombinationDTO linearCombination;
         private DerivedExpressionDTO expression;
+        private MovingAverageDTO movingAverage;
+    }
+
+    @Data
+    public static class MovingAverageDTO {
+        private String sequenceId;
+        private Long windowMs;
+        private Integer minSamples;
     }
 
     @Data

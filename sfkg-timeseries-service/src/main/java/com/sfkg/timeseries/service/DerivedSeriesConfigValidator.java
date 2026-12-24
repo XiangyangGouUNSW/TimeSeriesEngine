@@ -56,7 +56,10 @@ public class DerivedSeriesConfigValidator {
                 throw new BusinessException(ApiResult.DATA_CONFLICT, "派生序列标识与已有测点冲突",
                         "derivedSequenceId conflicts with an instance sequence: " + id);
             }
-            if ((item.getLinearCombination() == null) == (item.getExpression() == null)) {
+            int formulas = (item.getLinearCombination() == null ? 0 : 1)
+                    + (item.getExpression() == null ? 0 : 1)
+                    + (item.getMovingAverage() == null ? 0 : 1);
+            if (formulas != 1) {
                 throw new BusinessException("derived series must provide exactly one expression form: " + id);
             }
         }
@@ -66,6 +69,13 @@ public class DerivedSeriesConfigValidator {
             Set<String> sources = new HashSet<>();
             if (item.getLinearCombination() != null) {
                 validateLinearCombination(projectId, item.getDerivedSequenceId(), item.getLinearCombination(), derivedIds, sources);
+            } else if (item.getMovingAverage() != null) {
+                var average = item.getMovingAverage();
+                if (average.getWindowMs() == null || average.getWindowMs() <= 0
+                        || (average.getMinSamples() != null && average.getMinSamples() <= 0)) {
+                    throw new BusinessException("movingAverage requires a positive windowMs and minSamples");
+                }
+                validateSource(projectId, item.getDerivedSequenceId(), average.getSequenceId(), derivedIds, sources);
             } else {
                 validateExpression(projectId, item.getDerivedSequenceId(), item.getExpression(), derivedIds, sources);
             }
@@ -132,6 +142,9 @@ public class DerivedSeriesConfigValidator {
 
     private void validateSource(String projectId, String derivedId, String sourceId,
             Set<String> derivedIds, Set<String> sources) {
+        if (sourceId == null || sourceId.isBlank()) {
+            throw new BusinessException("derived source sequence is required");
+        }
         String normalized = sourceId.trim();
         if (normalized.equals(derivedId)) {
             throw new BusinessException("derived series cannot reference itself: " + derivedId);

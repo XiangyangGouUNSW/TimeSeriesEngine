@@ -369,6 +369,7 @@ async function create() {
   if (!checkRequired(props.config.fields, form)) return
   const payload = scopePayload(buildPayload(props.config.fields, form))
   if (payload === null) return
+  if (base.value === '/api/timeseries/semantic/constraints') payload.rangeMode = 'NORMAL'
   const res = await run('post', base.value, payload)
   if (res && res.success !== false) {
     editing.value = true

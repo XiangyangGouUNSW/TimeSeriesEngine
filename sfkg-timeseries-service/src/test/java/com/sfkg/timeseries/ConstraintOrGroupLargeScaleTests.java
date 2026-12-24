@@ -99,6 +99,7 @@ class ConstraintOrGroupLargeScaleTests {
         channelRegistry = new TestChannelRegistry();
 
         RetryPolicyProperties retryProperties = new RetryPolicyProperties();
+        retryProperties.setBackoffSeconds(List.of());
         GrpcRetryExecutor retryExecutor = new GrpcRetryExecutor(retryProperties);
         TimeseriesCoreGrpcClient coreClient = new TimeseriesCoreGrpcClient(
                 properties, new ObjectMapper(), cache, channelRegistry, expansionResolver,
@@ -382,6 +383,89 @@ class ConstraintOrGroupLargeScaleTests {
         }
     }
 
+    @Test
+    void preservesTreeAndRollsBackFailedGroupReplacementBeforeDeletion() throws Exception {
+        buildWorld(P1, 1, List.of("OT"));
+        var json = new tools.jackson.databind.ObjectMapper();
+        var batch = new ConstraintBatchSaveRequest();
+        batch.setProjectId(P1);
+        batch.setRangeMode("ABNORMAL");
+        batch.setRuleSetId("abnormal");
+        batch.setDurationMs(30_000L);
+        batch.setAlarmMode("COOLDOWN");
+        batch.setCooldownMs(60_000L);
+        batch.setEventLevel("HIGH");
+        batch.setCondition("满负荷");
+        var a = memberRequest("alarm-a", "x > 50", 50.0, null, "SAMPLE");
+        a.setLowerInclusive(false);
+        a.setKind("THRESHOLD");
+        var b = memberRequest("alarm-b", "x < 100", null, 100.0, "SAMPLE");
+        batch.setConstraints(List.of(a, b));
+        var original = json.readTree("""
+                {"func":"And","args":["alarm-a",{"func":"Not","args":["alarm-b"]}]}
+                """);
+        batch.setConditionTree(original);
+        assertEquals(List.of("alarm-a", "alarm-b"), service.createConstraintBatch(batch));
+        var query = new com.sfkg.timeseries.dto.ConstraintQueryRequest();
+        query.setProjectId(P1);
+        query.setRuleSetId("abnormal");
+        var group = service.listConstraintGroups(query).get(0);
+        assertEquals(original, group.getConditionTree());
+        assertEquals(30_000L, group.getDurationMs());
+        assertEquals(false, group.getConstraints().get(0).getLowerInclusive());
+        var sent = coreFake.constraintRequests.get(0).getItems(0).getRule();
+        assertEquals(List.of("id:alarm-a", "id:alarm-b", "Not", "And"), sent.getAbnormalPostfixList());
+
+        var c = memberRequest("alarm-c", "x < 20", null, 20.0, "SAMPLE");
+        batch.setConstraints(List.of(a, c));
+        batch.setRuleInstanceId(group.getRuleInstanceId());
+        var replacement = json.readTree("""
+                {"func":"Or","args":["alarm-a","alarm-c"]}
+                """);
+        batch.setConditionTree(replacement);
+        coreFake.reject = true;
+        assertThrows(BusinessException.class, () -> service.replaceConstraintGroup(batch));
+        assertEquals(original, service.listConstraintGroups(query).get(0).getConditionTree());
+        assertTrue(cache.getConstraint(P1, "alarm-b").isPresent());
+
+        coreFake.reject = false;
+        service.replaceConstraintGroup(batch);
+        assertEquals(replacement, service.listConstraintGroups(query).get(0).getConditionTree());
+        assertFalse(cache.getConstraint(P1, "alarm-b").isPresent());
+        assertThrows(BusinessException.class, () -> service.deleteConstraint(P1, "alarm-a"));
+        service.deleteConstraintGroup(P1, "abnormal", group.getRuleInstanceId());
+        assertTrue(service.listConstraintGroups(query).isEmpty());
+        var deletion = coreFake.constraintRequests.get(coreFake.constraintRequests.size() - 1);
+        assertEquals(0, deletion.getItemsCount());
+        assertEquals(2, deletion.getRemoveIdsCount());
+    }
+
+    @Test
+    void retriesPersistentRollbackAfterLostAcknowledgement(@org.junit.jupiter.api.io.TempDir java.nio.file.Path directory)
+            throws Exception {
+        var journalField = TimeseriesSemanticServiceImpl.class.getDeclaredField("switchJournal");
+        journalField.setAccessible(true);
+        var journal = new com.sfkg.timeseries.mapper.ConstraintSwitchJournal(directory.toString());
+        journalField.set(service, journal);
+        buildWorld(P1, 1, List.of("OT"));
+        var member = memberRequest("uncertain", "x > 50", 50.0, null, "SAMPLE");
+        member.setRangeMode("ABNORMAL");
+        coreFake.dropReplies = true;
+        assertThrows(RuntimeException.class, () -> service.createConstraint(member));
+        var reopened = new com.sfkg.timeseries.mapper.ConstraintSwitchJournal(directory.toString());
+        assertEquals("uncertain", reopened.pending().next().get(0).getConstraintId());
+        assertFalse(cache.getConstraint(P1, "uncertain").isPresent());
+
+        journalField.set(service, reopened);
+        coreFake.dropReplies = false;
+        service.retryConstraintSwitch();
+        assertEquals(null, reopened.pending());
+        var restore = coreFake.constraintRequests.get(coreFake.constraintRequests.size() - 1);
+        assertTrue(restore.getRemoveIds(0).startsWith("uncertain"));
+        assertEquals(0, restore.getItemsCount());
+        assertEquals(coreFake.constraintRequests.get(0).getSwitchRevision() + 1, restore.getSwitchRevision());
+    }
+
     private ConstraintSaveRequest memberRequest(String constraintId, String expression,
             Double lowerBound, Double upperBound, String aggregation) {
         ConstraintSaveRequest request = new ConstraintSaveRequest();
@@ -418,14 +502,20 @@ class ConstraintOrGroupLargeScaleTests {
     // ── in-process fakes ─────────────────────────────────────────────
 
     private static class FakeCoreService extends TimeseriesCoreServiceGrpc.TimeseriesCoreServiceImplBase {
+        boolean reject;
+        boolean dropReplies;
         final List<SyncConstraintsRequest> constraintRequests = new ArrayList<>();
 
         @Override
         public void syncConstraints(SyncConstraintsRequest request, StreamObserver<SyncConfigResponse> responseObserver) {
             constraintRequests.add(request);
+            if (dropReplies) {
+                responseObserver.onError(io.grpc.Status.DEADLINE_EXCEEDED.asRuntimeException());
+                return;
+            }
             responseObserver.onNext(SyncConfigResponse.newBuilder()
                     .setOperation(OperationResult.newBuilder()
-                            .setCode(OperationCode.OPERATION_CODE_OK)
+                            .setCode(reject ? OperationCode.OPERATION_CODE_INVALID_ARGUMENT : OperationCode.OPERATION_CODE_OK)
                             .setSuccessCount(request.getItemsCount())
                             .setMessage("ok"))
                     .build());

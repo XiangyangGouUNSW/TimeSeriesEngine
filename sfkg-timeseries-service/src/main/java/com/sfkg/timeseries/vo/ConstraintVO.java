@@ -10,6 +10,14 @@ import lombok.Data;
 public class ConstraintVO {
 
     private String projectId;
+    private tools.jackson.databind.JsonNode conditionTree;
+    private Long durationMs;
+    private String eventLevel;
+    private String alarmMode;
+    private Long cooldownMs;
+    private String condition;
+    private String rangeMode;
+
     private String productKey;
     private String constraintId;
     private String constraintName;
@@ -18,6 +26,9 @@ public class ConstraintVO {
     private String constraintExpression;
     private Double lowerBound;
     private Double upperBound;
+    private Boolean lowerInclusive;
+    private Boolean upperInclusive;
+    private String kind;
     private List<TimeseriesConstraint.ConstraintTermItem> terms;
     private String orGroupId;
     private String ruleSetId;

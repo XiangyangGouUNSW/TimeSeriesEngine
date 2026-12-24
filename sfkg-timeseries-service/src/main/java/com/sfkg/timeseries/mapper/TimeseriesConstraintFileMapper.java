@@ -35,9 +35,7 @@ public class TimeseriesConstraintFileMapper implements TimeseriesConstraintMappe
 
     @Override
     public void replaceLocal(List<TimeseriesConstraint> entities) {
-        if (entities != null && !entities.isEmpty()) {
-            store.writeAll(entities);
-        }
+        if (entities != null) store.writeAll(entities);
     }
 
     @Override

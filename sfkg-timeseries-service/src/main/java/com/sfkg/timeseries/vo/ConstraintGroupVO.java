@@ -11,6 +11,13 @@ import lombok.Data;
 public class ConstraintGroupVO {
 
     private String projectId;
+    private tools.jackson.databind.JsonNode conditionTree;
+    private Long durationMs;
+    private String eventLevel;
+    private String alarmMode;
+    private Long cooldownMs;
+    private String condition;
+
     private String productKey;
     private String ruleSetId;
     private String ruleInstanceId;

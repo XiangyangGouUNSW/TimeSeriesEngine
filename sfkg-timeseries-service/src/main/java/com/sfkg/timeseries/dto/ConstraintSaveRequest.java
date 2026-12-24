@@ -9,6 +9,14 @@ import lombok.Data;
 @JsonIgnoreProperties(ignoreUnknown = true)
 public class ConstraintSaveRequest {
     private String projectId;
+    private tools.jackson.databind.JsonNode conditionTree;
+    private Long durationMs;
+    private String eventLevel;
+    private String alarmMode;
+    private Long cooldownMs;
+    private String condition;
+    private String rangeMode;
+
     private String productKey;
 
     private String constraintId;
@@ -18,6 +26,9 @@ public class ConstraintSaveRequest {
     private String constraintExpression;
     private Double lowerBound;
     private Double upperBound;
+    private Boolean lowerInclusive;
+    private Boolean upperInclusive;
+    private String kind;
     private List<ConstraintTermDTO> terms;
     private String orGroupId;
     private String ruleSetId;

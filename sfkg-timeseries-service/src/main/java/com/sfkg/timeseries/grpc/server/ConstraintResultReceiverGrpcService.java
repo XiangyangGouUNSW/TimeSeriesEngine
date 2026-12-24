@@ -140,7 +140,11 @@ public class ConstraintResultReceiverGrpcService
             event.setEventName("constraint violated: " + transition.getRuleSetId());
             event.setEventType("ANOMALY");
             event.setEventSource("CONSTRAINT_CHECK");
-            event.setEventLevel("MEDIUM");
+            event.setEventLevel(transition.getEventLevel().isBlank() ? "MEDIUM" : transition.getEventLevel());
+            String description = "violated constraints " + result.getViolatedConstraintIds()
+                    + " on sequences " + result.getSequenceIds();
+            if (!transition.getCondition().isBlank()) description += "\n工况说明：" + transition.getCondition();
+            event.setEventDescription(description);
             event.setEventTime(result.getCheckTime());
             event.setRelatedRules(result.getViolatedConstraintIds());
             event.setRelatedSequences(result.getSequenceIds());

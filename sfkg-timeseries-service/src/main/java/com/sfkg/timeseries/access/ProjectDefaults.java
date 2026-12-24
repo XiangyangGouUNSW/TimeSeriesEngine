@@ -65,6 +65,8 @@ class ProjectDefaults extends RequestBodyAdviceAdapter {
     private TimeseriesMemoryCache cache;
     @org.springframework.beans.factory.annotation.Autowired
     private TimeseriesCacheManager manager;
+    @org.springframework.beans.factory.annotation.Autowired
+    private com.sfkg.timeseries.mapper.DerivedSequenceCatalog derivedSequences;
 
     // Legacy category expansion remains available internally for previously stored rules.
     private void checkInstance(String project,ConstraintSaveRequest rule) {
@@ -72,7 +74,7 @@ class ProjectDefaults extends RequestBodyAdviceAdapter {
         manager.ensureTableLoaded(CachedTable.INSTANCE_CONFIG);
         manager.ensureTableLoaded(CachedTable.CATEGORY);
         for (String id : rule.getVariableMapping().values()) {
-            if (id == null || cache.getInstanceBySequenceId(project,id) == null || cache.getCategory(project,id).isPresent())
+            if (id == null || (cache.getInstanceBySequenceId(project,id) == null && (derivedSequences == null || !derivedSequences.contains(project, id))) || cache.getCategory(project,id).isPresent())
                 throw new BusinessException("Expected an unambiguous sequenceId, or specify productKey and map attribute keys: " + id);
         }
         if (rule.getTerms() != null && rule.getTerms().stream().anyMatch(t ->

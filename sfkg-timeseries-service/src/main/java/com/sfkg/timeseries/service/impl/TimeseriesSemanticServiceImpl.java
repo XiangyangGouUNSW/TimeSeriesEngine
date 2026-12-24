@@ -49,6 +49,7 @@ import com.sfkg.timeseries.entity.TimeseriesRelation;
 import com.sfkg.timeseries.mapper.TimeseriesCategoryMapper;
 import com.sfkg.timeseries.mapper.TimeseriesConstraintMapper;
 import com.sfkg.timeseries.mapper.TimeseriesRelationMapper;
+import com.sfkg.timeseries.service.ConstraintCondition;
 import com.sfkg.timeseries.service.TimeseriesConstraintExpansionResolver;
 import com.sfkg.timeseries.service.TimeseriesConstraintExpansionResolver.ExpandedConstraintRule;
 import com.sfkg.timeseries.service.TimeseriesSemanticService;
@@ -60,6 +61,14 @@ import com.sfkg.timeseries.vo.RelationVO;
 
 @Service
 public class TimeseriesSemanticServiceImpl implements TimeseriesSemanticService {
+
+    @org.springframework.beans.factory.annotation.Autowired
+    private com.sfkg.timeseries.mapper.ConstraintSwitchJournal switchJournal;
+
+    @org.springframework.beans.factory.annotation.Autowired
+    private com.sfkg.timeseries.mapper.DerivedSequenceCatalog derivedSequences;
+
+    private long lastSwitchRevision;
 
     private static final Logger LOG = LoggerFactory.getLogger(TimeseriesSemanticServiceImpl.class);
 
@@ -223,7 +232,7 @@ public class TimeseriesSemanticServiceImpl implements TimeseriesSemanticService 
     }
 
     @Override
-    public List<ConstraintVO> listConstraints(ConstraintQueryRequest request) {
+    public synchronized List<ConstraintVO> listConstraints(ConstraintQueryRequest request) {
         cacheManager.ensureTableLoaded(CachedTable.CONSTRAINT);
         List<TimeseriesConstraint> source = request != null && request.getProjectId() != null
                 && !request.getProjectId().isBlank()
@@ -236,12 +245,15 @@ public class TimeseriesSemanticServiceImpl implements TimeseriesSemanticService 
     }
 
     @Override
-    public List<ConstraintGroupVO> listConstraintGroups(ConstraintQueryRequest request) {
+    public synchronized List<ConstraintGroupVO> listConstraintGroups(ConstraintQueryRequest request) {
         List<ConstraintVO> members = listConstraints(request);
         Map<String, List<ConstraintVO>> grouped = new LinkedHashMap<>();
         for (ConstraintVO vo : members) {
             String key = (vo.getRuleSetId() == null ? "" : vo.getRuleSetId())
                     + "|" + (vo.getRuleInstanceId() == null ? "" : vo.getRuleInstanceId());
+            if ("ABNORMAL".equals(vo.getRangeMode()) && (vo.getRuleSetId() == null || vo.getRuleSetId().isBlank())) {
+                key = "independent|" + vo.getConstraintId();
+            }
             grouped.computeIfAbsent(key, k -> new ArrayList<>()).add(vo);
         }
         List<ConstraintGroupVO> groups = new ArrayList<>();
@@ -252,6 +264,12 @@ public class TimeseriesSemanticServiceImpl implements TimeseriesSemanticService 
             group.setProductKey(first.getProductKey());
             group.setRuleSetId(first.getRuleSetId());
             group.setRuleInstanceId(first.getRuleInstanceId());
+            group.setConditionTree(first.getConditionTree());
+            group.setDurationMs(first.getDurationMs());
+            group.setEventLevel(first.getEventLevel());
+            group.setAlarmMode(first.getAlarmMode());
+            group.setCooldownMs(first.getCooldownMs());
+            group.setCondition(first.getCondition());
             group.setMemberCount(items.size());
             group.setInstanceCount((int) items.stream()
                     .map(ConstraintVO::getRuleInstanceId)
@@ -287,23 +305,81 @@ public class TimeseriesSemanticServiceImpl implements TimeseriesSemanticService 
     }
 
     @Override
-    public String saveConstraint(ConstraintSaveRequest request) {
+    public synchronized String saveConstraint(ConstraintSaveRequest request) {
+        recoverConstraintSwitch();
+        if (request == null || request.getConstraintId() == null || request.getConstraintId().isBlank()) {
+            throw new BusinessException("constraintId is required for update");
+        }
+        String projectId = ProjectIdValidator.require(request.getProjectId());
+        cacheManager.ensureTableLoaded(CachedTable.CONSTRAINT);
+        TimeseriesConstraint existing = memoryCache.getConstraint(projectId, request.getConstraintId())
+                .orElseThrow(() -> new BusinessException("constraint does not exist: " + request.getConstraintId()));
+        if (request.getRuleSetId() == null) request.setRuleSetId(existing.getRuleSetId());
+        if (request.getProductKey() == null) request.setProductKey(existing.getProductKey());
+        if ("ABNORMAL".equals(existing.getRangeMode())) {
+            var group = existing.getRuleSetId() == null || existing.getRuleSetId().isBlank()
+                    ? List.of(existing) : groupMembers(projectId, existing.getRuleSetId(), existing.getRuleInstanceId());
+            if (!Objects.equals(existing.getRuleSetId(), request.getRuleSetId())
+                    || !Objects.equals(existing.getProductKey(), request.getProductKey())
+                    || !Objects.equals(existing.getVariableMapping(), request.getVariableMapping())) {
+                throw new BusinessException("constraint scope and variable binding cannot change");
+            }
+            validateMember(request);
+            var updated = toConstraintEntity(request, existing.getConstraintId(), projectId, CurrentAuditUser.username());
+            updated.setCreateTime(existing.getCreateTime());
+            updated.setCreateUser(existing.getCreateUser());
+            updated.setRuleInstanceId(existing.getRuleInstanceId());
+            if (request.getConditionTree() != null && !request.getConditionTree().equals(existing.getConditionTree())) {
+                throw new BusinessException("use the group endpoint to change conditionTree");
+            }
+            if (request.getEffectiveStatus() == null) updated.setEffectiveStatus(existing.getEffectiveStatus());
+            if (request.getConfirmStatus() == null) updated.setConfirmStatus(existing.getConfirmStatus());
+            updated.setOrGroupId(existing.getOrGroupId());
+            var next = group.stream().map(m -> m.getConstraintId().equals(existing.getConstraintId())
+                    ? updated : snapshotConstraint(m)).toList();
+            applyGroupSettings(next, existing.getConditionTree(),
+                    request.getDurationMs() == null ? existing.getDurationMs() : request.getDurationMs(),
+                    request.getEventLevel() == null ? existing.getEventLevel() : request.getEventLevel(),
+                    request.getAlarmMode() == null ? existing.getAlarmMode() : request.getAlarmMode(),
+                    request.getCooldownMs() == null ? existing.getCooldownMs() : request.getCooldownMs(),
+                    request.getCondition() == null ? existing.getCondition() : request.getCondition());
+            publishConstraintChange(projectId, group, next);
+            return existing.getConstraintId();
+        }
+        if (request.getRangeMode() != null && !"NORMAL".equals(request.getRangeMode())) {
+            throw new BusinessException("replace the complete group to change rangeMode");
+        }
         return doSaveConstraint(request);
     }
 
-    public String createConstraint(ConstraintSaveRequest request) {
-        String constraintId = request != null ? request.getConstraintId() : null;
-        if (constraintId != null) {
-            cacheManager.ensureTableLoaded(CachedTable.CONSTRAINT);
-            if (memoryCache.getConstraint(request.getProjectId(), constraintId).isPresent()) {
-                throw new BusinessException(ApiResult.DATA_CONFLICT, "约束已存在", "constraint already exists: " + constraintId);
+    public synchronized String createConstraint(ConstraintSaveRequest request) {
+        recoverConstraintSwitch();
+        if (request == null) throw new BusinessException("constraint request must not be null");
+        request.setProjectId(ProjectIdValidator.require(request.getProjectId()));
+        if (request.getConstraintId() == null) request.setConstraintId(java.util.UUID.randomUUID().toString());
+        String constraintId = request.getConstraintId();
+        if (constraintId.isBlank()) throw new BusinessException("constraintId must not be blank");
+        cacheManager.ensureTableLoaded(CachedTable.CONSTRAINT);
+        if (memoryCache.getConstraint(request.getProjectId(), constraintId).isPresent()) {
+            throw new BusinessException(ApiResult.DATA_CONFLICT, "约束已存在", "constraint already exists: " + constraintId);
+        }
+        if ("ABNORMAL".equals(request.getRangeMode())) {
+            if (request.getRuleSetId() != null && !request.getRuleSetId().isBlank()) {
+                throw new BusinessException("create named abnormal groups with the batch endpoint");
             }
+            validateMember(request);
+            var entity = toConstraintEntity(request, constraintId, request.getProjectId(), CurrentAuditUser.username());
+            ConstraintCondition.configure(List.of(entity), request.getConditionTree(), request.getDurationMs(),
+                    request.getEventLevel(), request.getAlarmMode(), request.getCooldownMs(), request.getCondition());
+            publishConstraintChange(request.getProjectId(), List.of(), List.of(entity));
+            return constraintId;
         }
         return doSaveConstraint(request);
     }
 
     @Override
-    public List<String> createConstraintBatch(ConstraintBatchSaveRequest request) {
+    public synchronized List<String> createConstraintBatch(ConstraintBatchSaveRequest request) {
+        recoverConstraintSwitch();
         if (request == null || request.getConstraints() == null || request.getConstraints().isEmpty()) {
             throw new BusinessException("constraint batch must not be empty");
         }
@@ -314,6 +390,14 @@ public class TimeseriesSemanticServiceImpl implements TimeseriesSemanticService 
             throw new BusinessException("ruleSetId must not be empty for constraint batch");
         }
         cacheManager.ensureTableLoaded(CachedTable.CONSTRAINT);
+        if (memoryCache.listConstraints(projectId).stream().anyMatch(rule -> ruleSetId.equals(rule.getRuleSetId()))) {
+            throw new BusinessException("constraint group already exists: " + ruleSetId);
+        }
+        if ("ABNORMAL".equals(request.getRangeMode())) {
+            var next = prepareGroup(request, List.of());
+            publishConstraintChange(projectId, List.of(), next);
+            return next.stream().map(TimeseriesConstraint::getConstraintId).toList();
+        }
         String user = CurrentAuditUser.username();
 
         List<TimeseriesConstraint> entities = new ArrayList<>();
@@ -336,6 +420,7 @@ public class TimeseriesSemanticServiceImpl implements TimeseriesSemanticService 
             validateOrGroupId(member.getOrGroupId());
             validateConstraintExpression(member.getConstraintExpression());
             validateBinding(member);
+            validateConstraintBounds(member);
             if (member.getTerms() == null || member.getTerms().isEmpty()) {
                 throw new BusinessException("constraint terms must not be empty: " + member.getConstraintName());
             }
@@ -402,6 +487,200 @@ public class TimeseriesSemanticServiceImpl implements TimeseriesSemanticService 
         return createdIds;
     }
 
+    private void validateMember(ConstraintSaveRequest member) {
+        validateConstraintExpression(member.getConstraintExpression());
+        validateOrGroupId(member.getOrGroupId());
+        validateBinding(member);
+        validateConstraintBounds(member);
+        if (member.getTerms() == null || member.getTerms().isEmpty()) {
+            throw new BusinessException("constraint terms must not be empty");
+        }
+        validateConstraintTerms(member.getTerms());
+    }
+
+    private List<TimeseriesConstraint> prepareGroup(ConstraintBatchSaveRequest request, List<TimeseriesConstraint> old) {
+        if (request.getConstraints() == null || request.getConstraints().isEmpty()) {
+            throw new BusinessException("constraint batch must not be empty");
+        }
+        String project = ProjectIdValidator.require(request.getProjectId());
+        var oldById = old.stream().collect(Collectors.toMap(TimeseriesConstraint::getConstraintId, m -> m));
+        var seen = new HashSet<String>();
+        var next = new ArrayList<TimeseriesConstraint>();
+        String instance = old.isEmpty() ? null : old.get(0).getRuleInstanceId();
+        String batchDevice = null;
+        for (var member : request.getConstraints()) {
+            if (member == null) throw new BusinessException("constraint batch contains null member");
+            if (member.getProjectId() != null && !project.equals(member.getProjectId())
+                    || member.getProductKey() != null && !member.getProductKey().equals(request.getProductKey())) {
+                throw new BusinessException("constraint member scope mismatch");
+            }
+            member.setProjectId(project);
+            member.setProductKey(request.getProductKey());
+            member.setRuleSetId(request.getRuleSetId());
+            validateMember(member);
+            String id = member.getConstraintId();
+            if (id == null && request.getConditionTree() == null) id = java.util.UUID.randomUUID().toString();
+            if (id == null || id.isBlank() || !seen.add(id)
+                    || (!oldById.containsKey(id) && memoryCache.getConstraint(project, id).isPresent())) {
+                throw new BusinessException("missing or duplicate constraintId: " + id);
+            }
+            var previous = oldById.get(id);
+            var entity = toConstraintEntity(member, id, project, CurrentAuditUser.username());
+            if (previous != null) {
+                if (!Objects.equals(previous.getVariableMapping(), member.getVariableMapping())) {
+                    throw new BusinessException("constraint variable binding cannot change: " + id);
+                }
+                entity.setCreateTime(previous.getCreateTime());
+                entity.setCreateUser(previous.getCreateUser());
+            }
+            if (request.getProductKey() == null) {
+                var expanded = constraintExpansionResolver.expandConstraint(entity);
+                if (expanded.size() != 1) throw new BusinessException("expected one instance mapping: " + id);
+                String device = expanded.get(0).deviceId();
+                if (device != null && !"_default".equals(device)) {
+                    if (batchDevice != null && !batchDevice.equals(device)) {
+                        throw new BusinessException("constraint group members must belong to the same device");
+                    }
+                    batchDevice = device;
+                }
+                if (instance == null) {
+                    instance = device != null && !"_default".equals(device) ? device : deviceToken(project, expanded.get(0));
+                }
+                if (!old.isEmpty() && "ABNORMAL".equals(old.get(0).getRangeMode())
+                        && device != null && !"_default".equals(device) && !instance.equals(device)) {
+                    throw new BusinessException("constraint member belongs to another device: " + id);
+                }
+            } else if (instance == null) {
+                instance = "product:" + request.getProductKey();
+            }
+            entity.setRuleInstanceId(instance);
+            next.add(entity);
+        }
+        ConstraintCondition.configure(next, request.getConditionTree(), request.getDurationMs(),
+                request.getEventLevel(), request.getAlarmMode(), request.getCooldownMs(), request.getCondition());
+        return next;
+    }
+
+    private void applyGroupSettings(List<TimeseriesConstraint> next, tools.jackson.databind.JsonNode tree,
+            Long duration, String level, String mode, Long cooldown, String condition) {
+        var oldGroups = next.stream().map(TimeseriesConstraint::getOrGroupId).toList();
+        next.forEach(m -> m.setOrGroupId(null));
+        ConstraintCondition.configure(next, tree, duration, level, mode, cooldown, condition);
+        for (int i = 0; i < next.size(); i++) next.get(i).setOrGroupId(oldGroups.get(i));
+    }
+
+    private List<TimeseriesConstraint> groupMembers(String project, String ruleSet, String instance) {
+        if (ruleSet == null || ruleSet.isBlank() || instance == null || instance.isBlank()) {
+            throw new BusinessException("ruleSetId and ruleInstanceId are required");
+        }
+        cacheManager.ensureTableLoaded(CachedTable.CONSTRAINT);
+        var members = memoryCache.listConstraints(project).stream().filter(m ->
+                ruleSet.equals(m.getRuleSetId()) && instance.equals(m.getRuleInstanceId())).toList();
+        if (members.isEmpty()) throw new BusinessException("constraint group not found");
+        return members;
+    }
+
+    @Override
+    public synchronized void replaceConstraintGroup(ConstraintBatchSaveRequest request) {
+        recoverConstraintSwitch();
+        String project = ProjectIdValidator.require(request.getProjectId());
+        var old = groupMembers(project, request.getRuleSetId(), request.getRuleInstanceId());
+        if (!Objects.equals(old.get(0).getProductKey(), request.getProductKey())) {
+            throw new BusinessException("constraint group productKey cannot change");
+        }
+        if (request.getConditionTree() == null) throw new BusinessException("conditionTree is required");
+        publishConstraintChange(project, old, prepareGroup(request, old));
+    }
+
+    @Override
+    public synchronized void deleteConstraintGroup(String project, String ruleSet, String instance) {
+        recoverConstraintSwitch();
+        project = ProjectIdValidator.require(project);
+        publishConstraintChange(project, groupMembers(project, ruleSet, instance), List.of());
+    }
+
+    @Override
+    public synchronized void deleteConstraint(String project, String id) {
+        recoverConstraintSwitch();
+        project = ProjectIdValidator.require(project);
+        cacheManager.ensureTableLoaded(CachedTable.CONSTRAINT);
+        var member = memoryCache.getConstraint(project, id)
+                .orElseThrow(() -> new BusinessException("constraint not found: " + id));
+        if (member.getRuleSetId() != null && !member.getRuleSetId().isBlank()) {
+            throw new BusinessException("use the group endpoint to remove a group member");
+        }
+        publishConstraintChange(project, List.of(member), List.of());
+    }
+
+    private void publishConstraintChange(String project, List<TimeseriesConstraint> previous,
+            List<TimeseriesConstraint> next) {
+        var before = memoryCache.listConstraints();
+        Set<String> removed = previous.stream().map(TimeseriesConstraint::getConstraintId).collect(Collectors.toSet());
+        var after = new ArrayList<>(before.stream()
+                .filter(m -> !project.equals(m.getProjectId()) || !removed.contains(m.getConstraintId())).toList());
+        after.addAll(next);
+        long revision = Math.max(lastSwitchRevision + 2, System.currentTimeMillis() * 1000);
+        lastSwitchRevision = revision;
+        if (switchJournal != null) switchJournal.prepare(
+                new com.sfkg.timeseries.mapper.ConstraintSwitchJournal.Entry(project, revision, previous, next));
+        try {
+            var result = coreGrpcClient.switchConstraintGroup(project, previous, next, revision);
+            if (!result.isSuccess()) {
+                if (switchJournal != null) switchJournal.clear();
+                throw new BusinessException("Core rejected constraint switch: " + result.getMessage());
+            }
+            constraintMapper.replaceLocal(after);
+        } catch (RuntimeException error) {
+            try {
+                recoverConstraintSwitch();
+            } catch (RuntimeException recoveryError) {
+                error.addSuppressed(recoveryError);
+            }
+            throw error;
+        }
+        if (switchJournal != null) switchJournal.clear();
+        memoryCache.replaceConstraints(after);
+        Map<String, TimeseriesConstraint> changed = new LinkedHashMap<>();
+        next.forEach(m -> changed.put(m.getConstraintId(), null));
+        previous.forEach(m -> changed.put(m.getConstraintId(), m));
+        changed.forEach((id, old) -> {
+            try {
+                reSyncTasksForConstraint(project, id, old);
+            } catch (RuntimeException error) {
+                LOG.warn("Constraint change committed; analysis task refresh failed for {} / {}", project, id, error);
+            }
+        });
+    }
+
+    @org.springframework.scheduling.annotation.Scheduled(fixedDelay = 5000)
+    public synchronized void retryConstraintSwitch() {
+        try {
+            recoverConstraintSwitch();
+        } catch (RuntimeException error) {
+            LOG.warn("Constraint rollback pending retry", error);
+        }
+    }
+
+    private void recoverConstraintSwitch() {
+        if (switchJournal == null) return;
+        var entry = switchJournal.pending();
+        if (entry == null) return;
+        lastSwitchRevision = Math.max(lastSwitchRevision, entry.revision() + 1);
+        cacheManager.ensureTableLoaded(CachedTable.CONSTRAINT);
+        var result = coreGrpcClient.switchConstraintGroup(
+                entry.project(), entry.next(), entry.previous(), entry.revision() + 1);
+        if (!result.isSuccess()) throw new BusinessException("Constraint rollback pending: " + result.getMessage());
+        var affected = new HashSet<String>();
+        entry.next().forEach(m -> affected.add(m.getConstraintId()));
+        entry.previous().forEach(m -> affected.add(m.getConstraintId()));
+        var restored = new ArrayList<>(memoryCache.listConstraints().stream().filter(m ->
+                !entry.project().equals(m.getProjectId()) || !affected.contains(m.getConstraintId())).toList());
+        restored.addAll(entry.previous());
+        constraintMapper.replaceLocal(restored);
+        memoryCache.replaceConstraints(restored);
+        switchJournal.clear();
+    }
+
     private TimeseriesConstraint toConstraintEntity(ConstraintSaveRequest member, String constraintId,
             String projectId, String user) {
         TimeseriesConstraint entity = new TimeseriesConstraint();
@@ -464,6 +743,22 @@ public class TimeseriesSemanticServiceImpl implements TimeseriesSemanticService 
         return null;
     }
 
+    private void validateConstraintBounds(ConstraintSaveRequest request) {
+        Double lower = request.getLowerBound();
+        Double upper = request.getUpperBound();
+        if (lower == null && upper == null) {
+            throw new BusinessException("constraint requires a lower or upper bound");
+        }
+        if ((lower != null && !Double.isFinite(lower)) || (upper != null && !Double.isFinite(upper))) {
+            throw new BusinessException("constraint bounds must be finite");
+        }
+        if (lower != null && upper != null && (lower > upper || (lower.doubleValue() == upper.doubleValue()
+                && (Boolean.FALSE.equals(request.getLowerInclusive())
+                    || Boolean.FALSE.equals(request.getUpperInclusive()))))) {
+            throw new BusinessException("constraint bounds must define a non-empty interval");
+        }
+    }
+
     private void validateBinding(ConstraintSaveRequest request) {
         if (request.getProductKey() == null) {
             validateVariableMapping(request.getProjectId(),request.getVariableMapping());
@@ -497,6 +792,7 @@ public class TimeseriesSemanticServiceImpl implements TimeseriesSemanticService 
         }
         validateConstraintExpression(request.getConstraintExpression());
         validateBinding(request);
+        validateConstraintBounds(request);
         if (request.getTerms() == null || request.getTerms().isEmpty()) {
             throw new BusinessException("constraint terms must not be empty");
         }
@@ -572,7 +868,8 @@ public class TimeseriesSemanticServiceImpl implements TimeseriesSemanticService 
     }
 
     @Override
-    public void updateConstraintStatus(ConstraintStatusUpdateRequest request) {
+    public synchronized void updateConstraintStatus(ConstraintStatusUpdateRequest request) {
+        recoverConstraintSwitch();
         if (request == null) {
             return;
         }
@@ -588,6 +885,12 @@ public class TimeseriesSemanticServiceImpl implements TimeseriesSemanticService 
             throw new BusinessException(ApiResult.DATA_INVALID, "请提供待更新配置的 ID");
         }
         cacheManager.ensureTableLoaded(CachedTable.CONSTRAINT);
+        var current = memoryCache.getConstraint(request.getProjectId(), request.getConstraintId())
+                .orElseThrow(() -> new BusinessException("constraint not found: " + request.getConstraintId()));
+        if ("ABNORMAL".equals(current.getRangeMode())) {
+            publishConstraintChange(request.getProjectId(), List.of(current), List.of(withStatus(current, request)));
+            return;
+        }
         String user = CurrentAuditUser.username();
         TimeseriesConstraint entity = memoryCache.computeConstraint(
                 request.getProjectId(), request.getConstraintId(), existing -> {
@@ -619,6 +922,15 @@ public class TimeseriesSemanticServiceImpl implements TimeseriesSemanticService 
         reSyncTasksForConstraint(entity.getProjectId(), entity.getConstraintId());
     }
 
+    private TimeseriesConstraint withStatus(TimeseriesConstraint member, ConstraintStatusUpdateRequest request) {
+        var updated = snapshotConstraint(member);
+        if (request.getEffectiveStatus() != null) updated.setEffectiveStatus(request.getEffectiveStatus());
+        if (request.getConfirmStatus() != null) updated.setConfirmStatus(request.getConfirmStatus());
+        updated.setUpdateTime(LocalDateTime.now());
+        updated.setUpdateUser(CurrentAuditUser.username());
+        return updated;
+    }
+
     /** 按 ruleSetId + ruleInstanceId 定位约束组实例，批量更新组内全部成员的状态。 */
     private void updateRuleSetStatus(ConstraintStatusUpdateRequest request) {
         if (request.getRuleInstanceId() == null || request.getRuleInstanceId().isBlank()) {
@@ -632,6 +944,11 @@ public class TimeseriesSemanticServiceImpl implements TimeseriesSemanticService 
         if (targets.isEmpty()) {
             throw new BusinessException(ApiResult.DATA_MISSING, "规则组实例不存在或不属于当前项目", "rule set instance not found: "
                     + request.getRuleSetId() + "/" + request.getRuleInstanceId());
+        }
+        if (targets.stream().anyMatch(m -> "ABNORMAL".equals(m.getRangeMode()))) {
+            publishConstraintChange(request.getProjectId(), targets,
+                    targets.stream().map(m -> withStatus(m, request)).toList());
+            return;
         }
         String user = CurrentAuditUser.username();
         List<TimeseriesConstraint> updated = new ArrayList<>();
@@ -1043,6 +1360,16 @@ public class TimeseriesSemanticServiceImpl implements TimeseriesSemanticService 
         snapshot.setConstraintExpression(source.getConstraintExpression());
         snapshot.setLowerBound(source.getLowerBound());
         snapshot.setUpperBound(source.getUpperBound());
+        snapshot.setLowerInclusive(source.getLowerInclusive());
+        snapshot.setUpperInclusive(source.getUpperInclusive());
+        snapshot.setKind(source.getKind());
+        snapshot.setConditionTree(source.getConditionTree());
+        snapshot.setRangeMode(source.getRangeMode());
+        snapshot.setDurationMs(source.getDurationMs());
+        snapshot.setAlarmMode(source.getAlarmMode());
+        snapshot.setEventLevel(source.getEventLevel());
+        snapshot.setCooldownMs(source.getCooldownMs());
+        snapshot.setCondition(source.getCondition());
         snapshot.setEffectiveStatus(source.getEffectiveStatus());
         snapshot.setConfirmStatus(source.getConfirmStatus());
         snapshot.setOrGroupId(source.getOrGroupId());
@@ -1064,6 +1391,11 @@ public class TimeseriesSemanticServiceImpl implements TimeseriesSemanticService 
         ConstraintVO vo = new ConstraintVO();
         BeanUtils.copyProperties(entity, vo);
         EntityEnumNormalizer.normalize(vo);
+        if (vo.getRangeMode() == null) vo.setRangeMode("NORMAL");
+        vo.setLowerInclusive(entity.getLowerBound() == null ? null
+                : Boolean.valueOf(!Boolean.FALSE.equals(entity.getLowerInclusive())));
+        vo.setUpperInclusive(entity.getUpperBound() == null ? null
+                : Boolean.valueOf(!Boolean.FALSE.equals(entity.getUpperInclusive())));
         return vo;
     }
 
@@ -1108,6 +1440,7 @@ public class TimeseriesSemanticServiceImpl implements TimeseriesSemanticService 
                 && containsIfPresent(request.getConstraintName(), entity.getConstraintName())
                 && equalsTextIfPresent(request.getEffectiveStatus(), entity.getEffectiveStatus())
                 && equalsTextIfPresent(request.getConfirmStatus(), entity.getConfirmStatus())
+                && (request.getKind() == null || request.getKind().equals(entity.getKind()))
                 && matchesConstraintKeyword(request.getKeyword(), entity);
     }
 
@@ -1166,7 +1499,8 @@ public class TimeseriesSemanticServiceImpl implements TimeseriesSemanticService 
     private boolean isValidSequenceOrCategory(String projectId, String id) {
         if (id == null || id.isBlank()) return false;
         return memoryCache.getInstanceBySequenceId(projectId, id) != null
-                || memoryCache.getCategory(projectId, id).isPresent();
+                || memoryCache.getCategory(projectId, id).isPresent()
+                || (derivedSequences != null && derivedSequences.contains(projectId, id));
     }
 
     private void reSyncTasksForConstraint(String projectId, String constraintId) {

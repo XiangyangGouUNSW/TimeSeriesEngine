@@ -20,17 +20,27 @@ public class TimeseriesConstraintExpansionResolver {
 
     private final TimeseriesMemoryCache memoryCache;
 
+    @org.springframework.beans.factory.annotation.Autowired
+    private com.sfkg.timeseries.mapper.DerivedSequenceCatalog derivedSequences;
+
     public TimeseriesConstraintExpansionResolver(TimeseriesMemoryCache memoryCache) {
         this.memoryCache = memoryCache;
     }
 
     public List<ExpandedConstraintRule> expandConstraint(TimeseriesConstraint constraint) {
+        return expandConstraint(constraint, null);
+    }
+
+    public List<ExpandedConstraintRule> expandConstraint(TimeseriesConstraint constraint,
+            java.util.Collection<TimeseriesConstraint> siblings) {
         if (constraint == null) {
             return List.of();
         }
         if (constraint.getProductKey() != null) {
             var rules = new ArrayList<ExpandedConstraintRule>();
-            products.expand(constraint,memoryCache).forEach((device,mapping) ->
+            var expanded = siblings == null ? products.expand(constraint,memoryCache)
+                    : products.expand(constraint, memoryCache, siblings);
+            expanded.forEach((device,mapping) ->
                     rules.add(new ExpandedConstraintRule(
                             buildExpandedConstraintId(constraint.getConstraintId(),mapping),mapping,
                             buildExpandedOrGroupId(constraint.getOrGroupId(),mapping),device)));
@@ -100,7 +110,15 @@ public class TimeseriesConstraintExpansionResolver {
         String firstVar = expandedByVar.keySet().stream().findFirst().orElse(null);
         Map<String, DeviceRule> deviceRules = new LinkedHashMap<>();
 
-        if (firstVar != null && !expandedByVar.get(firstVar).isEmpty()) {
+        if (derivedSequences != null && rawMapping.values().stream().anyMatch(id -> derivedSequences.contains(projectId, id))
+                && expandedByVar.values().stream().allMatch(items -> items.size() == 1)) {
+            var devices = rawMapping.values().stream().map(id -> memoryCache.getInstanceBySequenceId(projectId, id))
+                    .filter(java.util.Objects::nonNull).map(TimeseriesInstanceConfig::getDeviceInstanceId)
+                    .filter(java.util.Objects::nonNull).distinct().toList();
+            if (devices.size() > 1) return List.of();
+            String device = devices.isEmpty() ? "_default" : devices.get(0);
+            deviceRules.put(device, new DeviceRule(device, new LinkedHashMap<>(rawMapping)));
+        } else if (firstVar != null && !expandedByVar.get(firstVar).isEmpty()) {
             for (String seqId : expandedByVar.get(firstVar)) {
                 TimeseriesInstanceConfig inst = memoryCache.getInstanceBySequenceId(projectId, seqId);
                 String deviceId = inst != null && inst.getDeviceInstanceId() != null

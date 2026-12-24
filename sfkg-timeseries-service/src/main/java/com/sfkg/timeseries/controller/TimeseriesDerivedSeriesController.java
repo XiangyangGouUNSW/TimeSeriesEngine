@@ -22,6 +22,9 @@ public class TimeseriesDerivedSeriesController {
     private final TimeseriesCoreGrpcClient coreGrpcClient;
     private final DerivedSeriesConfigValidator validator;
 
+    @org.springframework.beans.factory.annotation.Autowired
+    private com.sfkg.timeseries.mapper.DerivedSequenceCatalog derivedSequences;
+
     public TimeseriesDerivedSeriesController(TimeseriesCoreGrpcClient coreGrpcClient,
             DerivedSeriesConfigValidator validator) {
         this.coreGrpcClient = coreGrpcClient;
@@ -36,6 +39,7 @@ public class TimeseriesDerivedSeriesController {
         request.setProjectId(ProjectIdValidator.require(request.getProjectId()));
         validator.validate(request.getProjectId(), request.getItems());
         DownstreamSyncValidator.requireSuccess("Core", coreGrpcClient.syncDerivedSeriesConfigs(request));
+        if (derivedSequences != null) derivedSequences.save(request);
         return returnSuccess("derived series config sync success");
     }
 }

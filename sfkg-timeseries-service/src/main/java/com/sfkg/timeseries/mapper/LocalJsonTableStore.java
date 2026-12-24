@@ -1,11 +1,9 @@
 package com.sfkg.timeseries.mapper;
 
-import com.fasterxml.jackson.databind.JavaType;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.SerializationFeature;
-import com.fasterxml.jackson.databind.DeserializationFeature;
-import com.fasterxml.jackson.databind.json.JsonMapper;
-import com.fasterxml.jackson.datatype.jsr310.JavaTimeModule;
+import tools.jackson.databind.JavaType;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.DeserializationFeature;
+import tools.jackson.databind.json.JsonMapper;
 import com.sfkg.timeseries.common.BusinessException;
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
@@ -22,9 +20,7 @@ class LocalJsonTableStore<T> {
 
     private final Object fileLock = new Object();
     private final ObjectMapper objectMapper = JsonMapper.builder()
-            .addModule(new JavaTimeModule())
             .disable(DeserializationFeature.FAIL_ON_UNKNOWN_PROPERTIES)
-            .disable(SerializationFeature.WRITE_DATES_AS_TIMESTAMPS)
             .build();
     private final Path tableFile;
     private final Class<T> recordType;
@@ -84,7 +80,7 @@ class LocalJsonTableStore<T> {
             }
             JavaType listType = objectMapper.getTypeFactory().constructCollectionType(List.class, recordType);
             return new ArrayList<>(objectMapper.readValue(content, listType));
-        } catch (IOException exception) {
+        } catch (IOException | tools.jackson.core.JacksonException exception) {
             throw new BusinessException("read local json table failed: " + tableFile.getFileName());
         }
     }
@@ -95,8 +91,15 @@ class LocalJsonTableStore<T> {
             if (parent != null) {
                 Files.createDirectories(parent);
             }
-            objectMapper.writerWithDefaultPrettyPrinter().writeValue(tableFile.toFile(), records);
-        } catch (IOException exception) {
+            Path pending = Files.createTempFile(parent, tableFile.getFileName().toString(), ".tmp");
+            try {
+                objectMapper.writerWithDefaultPrettyPrinter().writeValue(pending.toFile(), records);
+                Files.move(pending, tableFile, java.nio.file.StandardCopyOption.ATOMIC_MOVE,
+                        java.nio.file.StandardCopyOption.REPLACE_EXISTING);
+            } finally {
+                Files.deleteIfExists(pending);
+            }
+        } catch (IOException | tools.jackson.core.JacksonException exception) {
             throw new BusinessException("write local json table failed: " + tableFile.getFileName());
         }
     }

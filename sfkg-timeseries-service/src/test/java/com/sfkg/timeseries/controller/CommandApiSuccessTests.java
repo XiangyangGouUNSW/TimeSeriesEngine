@@ -371,6 +371,8 @@ class CommandApiSuccessTests {
 
     @Test
     void commandJsonRequestsReturnSpecificSuccessMessages() throws Exception {
+        org.mockito.Mockito.when(semanticService.createConstraint(
+                org.mockito.ArgumentMatchers.any(ConstraintSaveRequest.class))).thenReturn("constraint-1");
         List<CommandRequest> requests = List.of(
                 new CommandRequest(HttpMethod.POST, "/api/timeseries/instances", INSTANCE_SAVE_JSON,
                         "timeseries instance create success"),

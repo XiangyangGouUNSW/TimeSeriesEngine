@@ -150,7 +150,7 @@ async function submit() {
     }
     constraints.push(c)
   }
-  const payload = { ruleSetId: rsid, constraints }
+  const payload = { ruleSetId: rsid, rangeMode: 'NORMAL', constraints }
   if (mappingLevel.value === 'category') {
     if (!productKey.value) return toastError('请选择设备类别')
     payload.productKey = productKey.value
@@ -171,7 +171,7 @@ async function submit() {
       toastError(res.message || '具名规则创建失败')
       return
     }
-    const ids = res && Array.isArray(res.data) ? res.data : []
+    const ids = res?.data?.constraintIds ?? []
     toastSuccess(
       ids.length > 1
         ? `具名规则「${rsid}」创建成功，类别映射已展开为 ${ids.length} 条实例级约束`

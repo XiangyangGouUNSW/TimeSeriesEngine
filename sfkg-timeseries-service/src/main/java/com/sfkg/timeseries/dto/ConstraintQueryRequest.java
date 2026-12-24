@@ -18,4 +18,5 @@ public class ConstraintQueryRequest {
     private String effectiveStatus;
     private String confirmStatus;
     private String keyword;
+    private String kind;
 }

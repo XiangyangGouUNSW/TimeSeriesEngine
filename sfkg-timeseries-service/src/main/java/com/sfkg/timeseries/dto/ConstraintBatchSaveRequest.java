@@ -10,6 +10,15 @@ import lombok.Data;
 public class ConstraintBatchSaveRequest {
 
     private String projectId;
+    private tools.jackson.databind.JsonNode conditionTree;
+    private Long durationMs;
+    private String eventLevel;
+    private String alarmMode;
+    private Long cooldownMs;
+    private String condition;
+    private String ruleInstanceId;
+    private String rangeMode;
+
     private String productKey;
 
     private String ruleSetId;

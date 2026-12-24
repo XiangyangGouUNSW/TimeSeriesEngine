@@ -79,6 +79,7 @@ import com.sfkg.timeseries.grpc.TimeseriesIngestData;
 import com.sfkg.timeseries.grpc.TimeseriesValue;
 import com.sfkg.timeseries.grpc.VariableRole;
 import com.sfkg.timeseries.grpc.WindowData;
+import com.sfkg.timeseries.service.ConstraintCondition;
 import com.sfkg.timeseries.service.TimeseriesConstraintExpansionResolver;
 import com.sfkg.timeseries.service.TimeseriesConstraintExpansionResolver.ExpandedConstraintRule;
 import com.sfkg.timeseries.service.TimeseriesRelationExpansionResolver;
@@ -256,9 +257,32 @@ public class TimeseriesCoreGrpcClient {
         return callCoreSync(address, stub -> stub.syncConstraints(reqBuilder.build()), "syncConstraints");
     }
 
+    public SyncResult switchConstraintGroup(String projectId, List<TimeseriesConstraint> previous,
+            List<TimeseriesConstraint> next, long revision) {
+        if (!grpcClientProperties.isCoreEnabled()) return communicationDisabled("syncConstraints");
+        String address = grpcClientProperties.getCoreAddress();
+        if (isBlank(address)) return notConfigured("syncConstraints");
+        var request = SyncConstraintsRequest.newBuilder().setProjectId(projectId).setSwitchRevision(revision);
+        for (var item : previous) {
+            constraintExpansionResolver.expandConstraint(item, previous).forEach(rule -> request.addRemoveIds(rule.constraintId()));
+        }
+        for (var item : next) {
+            request.addAllItems(buildRuntimeConstraintConfigs(item, isEnabled(item.getEffectiveStatus()), next));
+        }
+        if (request.getRemoveIdsCount() == 0 && request.getItemsCount() == 0) return SyncResult.success();
+        return callCoreSync(address, stub -> stub.syncConstraints(request.build()), "syncConstraints");
+    }
+
     private List<RuntimeConstraintConfig> buildRuntimeConstraintConfigs(
             TimeseriesConstraint constraint, boolean enabled) {
-        List<ExpandedConstraintRule> expandedRules = constraintExpansionResolver.expandConstraint(constraint);
+        return buildRuntimeConstraintConfigs(constraint, enabled, null);
+    }
+
+    private List<RuntimeConstraintConfig> buildRuntimeConstraintConfigs(
+            TimeseriesConstraint constraint, boolean enabled, List<TimeseriesConstraint> siblings) {
+        List<ExpandedConstraintRule> expandedRules = siblings == null
+                ? constraintExpansionResolver.expandConstraint(constraint)
+                : constraintExpansionResolver.expandConstraint(constraint, siblings);
         String ruleSetId = nullToEmpty(constraint.getRuleSetId()).trim();
         if (constraint.getProductKey() == null && !ruleSetId.isEmpty() && expandedRules.size() != 1) {
             throw new BusinessException(
@@ -272,14 +296,22 @@ public class TimeseriesCoreGrpcClient {
                     .setRuleSetId(ruleSetId)
                     .setRuleInstanceId(constraint.getProductKey() == null ? nullToEmpty(constraint.getRuleInstanceId()).trim() : expandedRule.deviceId())
                     .putAllVariableMapping(expandedRule.variableMapping());
-            // Core 校验要求上下界均有限且有序（lower <= upper），不支持单边规则。
-            // 单边约束缺失的一侧用有限极值补齐，仅作用于 gRPC 消息，不回写实体。
-            rb.setLowerBound(constraint.getLowerBound() != null
-                    ? constraint.getLowerBound()
-                    : -Double.MAX_VALUE);
-            rb.setUpperBound(constraint.getUpperBound() != null
-                    ? constraint.getUpperBound()
-                    : Double.MAX_VALUE);
+            if ("ABNORMAL".equals(constraint.getRangeMode())) {
+                rb.setMemberId(constraint.getConstraintId())
+                        .addAllAbnormalPostfix(ConstraintCondition.compile(constraint.getConditionTree()))
+                        .setDurationMs(constraint.getDurationMs())
+                        .setCooldownMs(constraint.getCooldownMs() == null ? 0 : constraint.getCooldownMs())
+                        .setEventLevel(constraint.getEventLevel())
+                        .setCondition(nullToEmpty(constraint.getCondition()));
+            }
+            if (constraint.getLowerBound() != null) {
+                rb.setLowerBound(constraint.getLowerBound())
+                        .setLowerInclusive(!Boolean.FALSE.equals(constraint.getLowerInclusive()));
+            }
+            if (constraint.getUpperBound() != null) {
+                rb.setUpperBound(constraint.getUpperBound())
+                        .setUpperInclusive(!Boolean.FALSE.equals(constraint.getUpperInclusive()));
+            }
             // 旧规则用序列后缀隔离 OR 组。具名组合由实例 ID 隔离，
             // 同一实例的 OR 成员可以引用不同序列。
             String orGroupId = rb.getRuleSetId().isBlank()
@@ -445,6 +477,12 @@ public class TimeseriesCoreGrpcClient {
                 cb.setLinearCombination(lc.build());
             } else if (item.getExpression() != null) {
                 cb.setExpression(buildDerivedExpression(item.getExpression()));
+            }
+            if (item.getMovingAverage() != null) {
+                var average = item.getMovingAverage();
+                cb.setMovingAverage(com.sfkg.timeseries.grpc.MovingAverageConfig.newBuilder()
+                        .setSequenceId(average.getSequenceId()).setWindowMs(average.getWindowMs())
+                        .setMinSamples(average.getMinSamples() == null ? 1 : average.getMinSamples()));
             }
             b.addItems(cb.build());
         }

@@ -3,6 +3,9 @@ package com.sfkg.timeseries.controller;
 import static com.sfkg.timeseries.common.JsonSuccessResponse.returnSuccess;
 
 import com.sfkg.timeseries.common.ApiResult;
+import com.sfkg.timeseries.common.BusinessException;
+import java.util.Map;
+import java.util.UUID;
 import com.sfkg.timeseries.dto.CategoryQueryRequest;
 import com.sfkg.timeseries.dto.CategorySaveRequest;
 import com.sfkg.timeseries.dto.CategoryStatusUpdateRequest;
@@ -25,6 +28,9 @@ import org.springframework.web.bind.annotation.RequestAttribute;
 import org.springframework.web.bind.annotation.PatchMapping;
 import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.PutMapping;
+import org.springframework.web.bind.annotation.DeleteMapping;
+import org.springframework.web.bind.annotation.PathVariable;
+import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RestController;
@@ -85,6 +91,15 @@ public class TimeseriesSemanticController {
         return returnSuccess("semantic constraint query success", data);
     }
 
+    @PostMapping(value = "/constraints/query-by-kind", consumes = MediaType.APPLICATION_JSON_VALUE,
+            produces = MediaType.APPLICATION_JSON_VALUE)
+    public ApiResult<List<ConstraintVO>> listConstraintsByKind(@RequestBody ConstraintQueryRequest request) {
+        if (request.getKind() == null || request.getKind().isBlank()) {
+            throw new BusinessException("kind must not be blank");
+        }
+        return returnSuccess("semantic constraint query success", semanticService.listConstraints(request));
+    }
+
     @PostMapping(value = "/constraints/groups/query", consumes = MediaType.APPLICATION_JSON_VALUE, produces = MediaType.APPLICATION_JSON_VALUE)
     public ApiResult<List<ConstraintGroupVO>> listConstraintGroupsByJson(@RequestBody ConstraintQueryRequest request) {
         List<ConstraintGroupVO> data = semanticService.listConstraintGroups(request);
@@ -92,21 +107,55 @@ public class TimeseriesSemanticController {
     }
 
     @PostMapping(value = "/constraints", consumes = MediaType.APPLICATION_JSON_VALUE, produces = MediaType.APPLICATION_JSON_VALUE)
-    public ApiResult<Void> saveConstraint(@RequestBody ConstraintSaveRequest request) {
-        semanticService.createConstraint(request);
-        return returnSuccess("semantic constraint save success");
+    public ApiResult<Map<String, String>> saveConstraint(@RequestBody ConstraintSaveRequest request) {
+        request.setRangeMode(writeRangeMode(request.getRangeMode()));
+        String id = semanticService.createConstraint(request);
+        return returnSuccess("semantic constraint save success", Map.of("constraintId", id));
     }
 
     @PostMapping(value = "/constraints/batch", consumes = MediaType.APPLICATION_JSON_VALUE, produces = MediaType.APPLICATION_JSON_VALUE)
-    public ApiResult<List<String>> saveConstraintBatch(@RequestBody ConstraintBatchSaveRequest request) {
+    public ApiResult<Map<String, Object>> saveConstraintBatch(@RequestBody ConstraintBatchSaveRequest request) {
+        if (request.getRuleSetId() == null || request.getRuleSetId().isBlank()) {
+            request.setRuleSetId(UUID.randomUUID().toString());
+        } else {
+            request.setRuleSetId(request.getRuleSetId().trim());
+        }
+        request.setRangeMode(writeRangeMode(request.getRangeMode()));
         List<String> ids = semanticService.createConstraintBatch(request);
-        return returnSuccess("semantic constraint batch save success", ids);
+        return returnSuccess("semantic constraint batch save success",
+                Map.of("ruleSetId", request.getRuleSetId(), "constraintIds", ids));
     }
 
     @PutMapping(value = "/constraints", consumes = MediaType.APPLICATION_JSON_VALUE, produces = MediaType.APPLICATION_JSON_VALUE)
     public ApiResult<Void> updateConstraint(@RequestBody ConstraintSaveRequest request) {
         semanticService.saveConstraint(request);
         return returnSuccess("semantic constraint update success");
+    }
+
+    private String writeRangeMode(String mode) {
+        if (mode == null) return "ABNORMAL";
+        if (!java.util.Set.of("ABNORMAL", "NORMAL").contains(mode)) throw new BusinessException("invalid rangeMode");
+        return mode;
+    }
+
+    @PutMapping(value = "/constraints/groups", consumes = MediaType.APPLICATION_JSON_VALUE)
+    public ApiResult<Void> replaceConstraintGroup(@RequestBody ConstraintBatchSaveRequest request) {
+        semanticService.replaceConstraintGroup(request);
+        return returnSuccess("semantic constraint group update success");
+    }
+
+    @DeleteMapping("/constraints/groups/{ruleSetId}")
+    public ApiResult<Void> deleteConstraintGroup(@RequestAttribute("businessProject") String project,
+            @PathVariable String ruleSetId, @RequestParam String ruleInstanceId) {
+        semanticService.deleteConstraintGroup(project, ruleSetId, ruleInstanceId);
+        return returnSuccess("semantic constraint group delete success");
+    }
+
+    @DeleteMapping("/constraints/{constraintId}")
+    public ApiResult<Void> deleteConstraint(@RequestAttribute("businessProject") String project,
+            @PathVariable String constraintId) {
+        semanticService.deleteConstraint(project, constraintId);
+        return returnSuccess("semantic constraint delete success");
     }
 
     @PatchMapping(value = "/constraints/status", consumes = MediaType.APPLICATION_JSON_VALUE, produces = MediaType.APPLICATION_JSON_VALUE)

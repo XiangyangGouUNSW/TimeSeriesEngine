@@ -3,6 +3,7 @@ package com.sfkg.timeseries.service;
 import com.sfkg.timeseries.dto.CategoryQueryRequest;
 import com.sfkg.timeseries.dto.CategorySaveRequest;
 import com.sfkg.timeseries.dto.CategoryStatusUpdateRequest;
+import com.sfkg.timeseries.dto.ConstraintBatchSaveRequest;
 import com.sfkg.timeseries.dto.ConstraintQueryRequest;
 import com.sfkg.timeseries.dto.ConstraintSaveRequest;
 import com.sfkg.timeseries.dto.ConstraintStatusUpdateRequest;
@@ -32,6 +33,12 @@ public interface TimeseriesSemanticService {
     List<ConstraintGroupVO> listConstraintGroups(ConstraintQueryRequest request);
 
     String saveConstraint(ConstraintSaveRequest request);
+
+    void replaceConstraintGroup(ConstraintBatchSaveRequest request);
+
+    void deleteConstraintGroup(String project, String ruleSet, String instance);
+
+    void deleteConstraint(String project, String id);
 
     String createConstraint(ConstraintSaveRequest request);
 
