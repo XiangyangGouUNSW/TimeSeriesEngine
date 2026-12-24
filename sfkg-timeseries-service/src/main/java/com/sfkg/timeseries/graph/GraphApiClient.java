@@ -64,34 +64,20 @@ public class GraphApiClient {
     }
 
     public Optional<Entity> findEntityByDeviceKey(String graphId, String key) {
-        // Platform attributes are stored as a JSON object in properties_json.
-        String encodedKey = literal(key);
-        // GraphAPI 的 SPARQL 解析器拒绝正则里的反斜杠转义。兼容紧凑和带空格的 properties_json。
-        String pattern = "\"deviceKey\" *: *" + escapeRegex(encodedKey);
-        return findEntity(graphId, "FILTER(REGEX(STR(?properties), " + literal(pattern) + "))\n", null, key);
-    }
-
-    private static String escapeRegex(String value) {
-        StringBuilder escaped = new StringBuilder();
-        for (char c : value.toCharArray()) {
-            if (".$|?*+()[]{}".indexOf(c) >= 0) {
-                escaped.append('[').append(c).append(']');
-            } else {
-                if (c == '\\' || c == '^') escaped.append('\\');
-                escaped.append(c);
-            }
-        }
-        return escaped.toString();
+        // GBuilder stores device identifiers as RDF properties. Match literal values, never a regex.
+        String value = literal(key);
+        String filter = "{ ?entity <" + NS + "property/deviceKey> " + value + " . } UNION "
+                + "{ ?entity <" + NS + "property/deviceCode> " + value + " . }\n";
+        return findEntity(graphId, filter, null, key);
     }
 
     private Optional<Entity> findEntity(String graphId, String filter, String name, String deviceKey) {
         // Query by exact literal and graph namespace; never infer an entity ID from its name.
         // 图谱 queries/execute 只接受 SELECT 开头的只读查询，不能用 PREFIX，因此这里写全 IRI。
-        String query = "SELECT ?entity ?name ?type ?description ?properties WHERE {\n"
+        String query = "SELECT DISTINCT ?entity ?name ?type WHERE {\n"
                 + "?entity <" + NS + "has_name> ?name ; <" + NS + "has_type> ?type .\n"
                 + "FILTER(STRSTARTS(STR(?entity), " + literal(NS + "graph/" + graphId + "/entity/") + "))\n"
-                + "OPTIONAL { ?entity <" + NS + "has_description> ?description . }\n"
-                + "OPTIONAL { ?entity <" + NS + "properties_json> ?properties . }\n" + filter + "} LIMIT 2";
+                + filter + "} LIMIT 2";
         JsonNode result = call("POST", graphId, "/queries/execute",
                 Map.of("language", "sparql", "query", query, "operator", "timeseries-service"));
         if (!result.path("rows").isArray() || result.path("truncated").asBoolean(false)) {
@@ -107,17 +93,20 @@ public class GraphApiClient {
                 || cell(row, "type").isBlank()) {
             throw new BusinessException("graph entity query returned a mismatching entity");
         }
-        Map<String, Object> attributes = new LinkedHashMap<>();
-        String raw = cell(row, "properties");
-        if (!raw.isBlank()) {
-            try { attributes.putAll(json.readValue(raw, MAP)); }
-            catch (IOException e) { throw new BusinessException("graph entity properties_json is invalid"); }
-        }
         String id = Base64.getUrlEncoder().withoutPadding().encodeToString(uri.getBytes(StandardCharsets.UTF_8));
-        if (deviceKey != null && !deviceKey.equals(attributes.get("deviceKey"))) {
-            throw new BusinessException("graph device lookup returned a mismatching deviceKey");
+        // Read all attributes before any PUT, including fields that are absent from the SPARQL projection.
+        JsonNode detail = call("GET", graphId, "/entities/" + encode(id), null);
+        if (!id.equals(detail.path("id").asText()) || !cell(row, "name").equals(detail.path("name").asText())
+                || !cell(row, "type").equals(detail.path("type").asText()) || !detail.path("attributes").isObject()) {
+            throw new BusinessException("graph entity detail is incomplete or does not match query");
         }
-        return Optional.of(new Entity(id, cell(row, "name"), cell(row, "type"), cell(row, "description"), attributes));
+        Map<String, Object> attributes = json.convertValue(detail.path("attributes"), MAP);
+        if (deviceKey != null && !deviceKey.equals(attributes.get("deviceKey"))
+                && !deviceKey.equals(attributes.get("deviceCode"))) {
+            throw new BusinessException("graph device lookup returned a mismatching device key");
+        }
+        return Optional.of(new Entity(id, cell(row, "name"), cell(row, "type"),
+                detail.path("description").asText(""), attributes));
     }
 
     public Entity createEntity(String graphId, String name, String type, Map<String, Object> attributes) {
@@ -170,7 +159,8 @@ public class GraphApiClient {
                 .header("Content-Type", "application/json")
                 .header("X-Scene-Ids", properties.getSceneIds())
                 .header("X-Trace-Id", UUID.randomUUID().toString())
-                .method(method, HttpRequest.BodyPublishers.ofString(literal(body), StandardCharsets.UTF_8));
+                .method(method, "GET".equals(method) ? HttpRequest.BodyPublishers.noBody()
+                        : HttpRequest.BodyPublishers.ofString(literal(body), StandardCharsets.UTF_8));
         if (properties.getBearerToken() != null && !properties.getBearerToken().isBlank()) {
             builder.header("Authorization", "Bearer " + properties.getBearerToken());
         }

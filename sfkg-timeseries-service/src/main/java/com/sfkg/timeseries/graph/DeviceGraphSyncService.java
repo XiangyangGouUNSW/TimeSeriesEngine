@@ -133,7 +133,7 @@ public class DeviceGraphSyncService {
     private void bindPreparedInstance(TimeseriesInstanceConfig instance) {
         GraphApiClient.Entity device = present(instance.getDeviceKey())
                 ? client.findEntityByDeviceKey(instance.getGraphId(), instance.getDeviceKey())
-                        .orElseGet(() -> requireDevice(instance.getGraphId(), instance.getDeviceName()))
+                        .orElseGet(() -> requireMatchingName(instance))
                 : requireDevice(instance.getGraphId(), instance.getDeviceName());
         String name = device.name() + "_" + instance.getAttributeName() + "_sequence";
         synchronized (lock(instance.getGraphId(), device.name())) {
@@ -364,6 +364,17 @@ public class DeviceGraphSyncService {
             LOG.info("Graph constraint event projection success: project={} event={} graph={}",
                     event.getProjectId(), event.getEventId(), graphId);
         }
+    }
+
+    private GraphApiClient.Entity requireMatchingName(TimeseriesInstanceConfig instance) {
+        GraphApiClient.Entity device = requireDevice(instance.getGraphId(), instance.getDeviceName());
+        var attributes = device.attributes();
+        if ((attributes.containsKey("deviceKey") || attributes.containsKey("deviceCode"))
+                && !instance.getDeviceKey().equals(attributes.get("deviceKey"))
+                && !instance.getDeviceKey().equals(attributes.get("deviceCode"))) {
+            throw new BusinessException("graph device name matches but device key differs");
+        }
+        return device;
     }
 
     private GraphApiClient.Entity requireDevice(String graphId, String name) {

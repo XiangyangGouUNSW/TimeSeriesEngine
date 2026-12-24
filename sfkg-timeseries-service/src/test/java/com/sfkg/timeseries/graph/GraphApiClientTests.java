@@ -29,6 +29,8 @@ class GraphApiClientTests {
     private final AtomicReference<JsonNode> request = new AtomicReference<>();
     private final AtomicReference<String> auth = new AtomicReference<>();
     private final AtomicReference<String> scene = new AtomicReference<>();
+    private final AtomicReference<String> detail = new AtomicReference<>();
+    private final AtomicReference<String> detailPath = new AtomicReference<>();
     private final AtomicLong delay = new AtomicLong();
 
     @BeforeEach
@@ -37,10 +39,12 @@ class GraphApiClientTests {
         server.createContext("/internal/v1/graphs/g1", exchange -> {
             auth.set(exchange.getRequestHeaders().getFirst("Authorization"));
             scene.set(exchange.getRequestHeaders().getFirst("X-Scene-Ids"));
-            request.set(json.readTree(exchange.getRequestBody().readAllBytes()));
+            boolean get = "GET".equals(exchange.getRequestMethod());
+            if (get) detailPath.set(exchange.getRequestURI().getPath());
+            else request.set(json.readTree(exchange.getRequestBody().readAllBytes()));
             try { Thread.sleep(delay.get()); }
             catch (InterruptedException e) { Thread.currentThread().interrupt(); }
-            byte[] body = response.get().getBytes(StandardCharsets.UTF_8);
+            byte[] body = (get ? detail.get() : response.get()).getBytes(StandardCharsets.UTF_8);
             exchange.getResponseHeaders().set("Content-Type", "application/json");
             exchange.sendResponseHeaders(200, body.length);
             exchange.getResponseBody().write(body);
@@ -59,15 +63,25 @@ class GraphApiClientTests {
     @AfterEach
     void stop() { server.stop(0); }
 
+    private String mockEntity(String name, Map<String,String> attributes) throws Exception {
+        String uri = "http://gbuilder.org/knowledge/graph/g1/entity/device1";
+        String id = Base64.getUrlEncoder().withoutPadding().encodeToString(uri.getBytes(StandardCharsets.UTF_8));
+        response.set(json.writeValueAsString(Map.of("code", 0, "data", Map.of("rows", List.of(
+                Map.of("entity", uri, "name", name, "type", "Equipment"))))));
+        detail.set(json.writeValueAsString(Map.of("code", 0, "data", Map.of("id", id, "name", name,
+                "type", "Equipment", "description", "pump info", "attributes", attributes))));
+        return id;
+    }
+
     @Test
     void exactNameQueryEscapesInputAndSendsServiceHeaders() throws Exception {
         String name = "pump\"\\\nname";
-        String uri = "http://gbuilder.org/knowledge/graph/g1/entity/device1";
-        response.set(json.writeValueAsString(Map.of("code", 0, "data", Map.of("truncated", false, "rows", List.of(
-                Map.of("entity", uri, "name", name, "type", "Equipment", "properties", "{\"keep\":\"yes\"}"))))));
+        String id = mockEntity(name, Map.of("keep", "yes"));
         GraphApiClient.Entity entity = client.findEntity("g1", name).orElseThrow();
         assertEquals("yes", entity.attributes().get("keep"));
-        assertEquals(Base64.getUrlEncoder().withoutPadding().encodeToString(uri.getBytes(StandardCharsets.UTF_8)), entity.id());
+        assertEquals(id, entity.id());
+        assertEquals("/internal/v1/graphs/g1/entities/" + id, detailPath.get());
+        assertEquals("pump info", entity.description());
         assertTrue(request.get().path("query").asText().contains(json.writeValueAsString(name)));
         assertTrue(request.get().path("query").asText().contains("LIMIT 2"));
         assertEquals("sparql", request.get().path("language").asText());
@@ -76,15 +90,23 @@ class GraphApiClientTests {
     }
 
     @Test
-    void deviceKeyQueryAvoidsBackslashEscapesAndChecksTheReturnedKey() throws Exception {
-        String uri = "http://gbuilder.org/knowledge/graph/g1/entity/device1";
-        response.set(json.writeValueAsString(Map.of("code", 0, "data", Map.of("rows", List.of(
-                Map.of("entity", uri, "name", "pump", "type", "Equipment",
-                        "properties", "{\"deviceKey\": \"sensor.03+test\"}"))))));
-        assertEquals("pump", client.findEntityByDeviceKey("g1", "sensor.03+test").orElseThrow().name());
-        String pattern = "\"deviceKey\" *: *\"sensor[.]03[+]test\"";
-        assertTrue(request.get().path("query").asText().contains(json.writeValueAsString(pattern)));
-        assertThrows(BusinessException.class, () -> client.findEntityByDeviceKey("g1", "another"));
+    void deviceLookupMatchesExactRdfPropertiesAndChecksDetail() throws Exception {
+        String key = "sensor.03+test";
+        for (String property : List.of("deviceKey", "deviceCode")) {
+            mockEntity("pump", Map.of(property, key));
+            assertEquals("pump", client.findEntityByDeviceKey("g1", key).orElseThrow().name());
+            String query = request.get().path("query").asText();
+            assertTrue(query.contains("property/" + property + "> " + json.writeValueAsString(key)));
+            assertFalse(query.contains("REGEX") || query.contains("properties_json"));
+            assertThrows(BusinessException.class, () -> client.findEntityByDeviceKey("g1", "another"));
+        }
+    }
+
+    @Test
+    void incompleteOrMismatchedDetailCannotBeUsedForUpdate() throws Exception {
+        mockEntity("pump", Map.of());
+        detail.set("{\"code\":0,\"data\":{\"id\":\"wrong\"}}");
+        assertThrows(BusinessException.class, () -> client.findEntity("g1", "pump"));
     }
 
     @Test

@@ -59,6 +59,16 @@ class DeviceGraphSyncServiceTests {
     }
 
     @Test
+    void nameFallbackRejectsConflictingDeviceCode() {
+        TimeseriesInstanceConfig current = instance("p1", "s1", "temperature");
+        current.setDeviceKey("key1");
+        when(client.findEntity("g1", "pump")).thenReturn(Optional.of(new GraphApiClient.Entity(
+                "device-id", "pump", "Equipment", "", Map.of("deviceCode", "other"))));
+        assertThrows(BusinessException.class, () -> service.bindInstance(current, null));
+        verify(client, never()).createEntity(anyString(), anyString(), anyString(), anyMap());
+    }
+
+    @Test
     void queuesBindingAndPersistsResolvedIdsAfterAsyncFlush() {
         TimeseriesInstanceConfig current = instance("p1", "s1", "temperature");
         current.setTimeseriesNodeId(null);
