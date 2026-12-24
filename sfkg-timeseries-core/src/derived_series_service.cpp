@@ -200,6 +200,8 @@ std::vector<SequenceId> sourcesFor(
             &config.formula);
         expression != nullptr) {
         collectSources(*expression, &sequence_ids, &seen);
+    } else if (const auto* average = std::get_if<MovingAverage>(&config.formula)) {
+        sequence_ids.push_back(average->sequence_id);
     }
     return sequence_ids;
 }
@@ -472,7 +474,8 @@ OperationResult DerivedSeriesService::refreshInternal(
             continue;
         }
         const auto source_range = incrementalRangeFor(update, source_ids);
-        bool use_incremental = source_range.has_value();
+        bool use_incremental = source_range.has_value() &&
+            !std::holds_alternative<MovingAverage>(config.formula);
         for (const auto& source_id : source_ids) {
             const auto [source_it, inserted] = source_configs.emplace(
                 source_id, configs_.findInstance(project_id, source_id));
@@ -612,7 +615,8 @@ OperationResult DerivedSeriesService::refreshInternal(
         // sources. Discrete/nearest-value sources can change every later
         // derived timestamp, so they must use the full-window path.
         const auto item_range = incrementalRangeFor(update, source_ids);
-        item.incremental = item_range.has_value();
+        const auto* average = std::get_if<MovingAverage>(&config.formula);
+        item.incremental = item_range.has_value() && average == nullptr;
         if (item.incremental) {
             for (const auto& source_id : source_ids) {
                 const auto source_config = source_configs.find(source_id);
@@ -751,9 +755,31 @@ OperationResult DerivedSeriesService::refreshInternal(
         TimeseriesBatch derived;
         derived.points.reserve(timestamps.size());
         std::size_t expression_errors = 0;
+        std::size_t mean_start = 0;
+        std::size_t mean_end = 0;
+        long double sum = 0;
         for (const auto time : timestamps) {
             if (item.incremental &&
                 (time < patch_start || time > patch_end)) {
+                continue;
+            }
+            if (average != nullptr) {
+                const auto source = values.find(average->sequence_id);
+                if (source == values.end()) continue;
+                const auto& points = source->second.points;
+                while (mean_end < points.size() && points[mean_end].time < time) {
+                    sum += points[mean_end++].value;
+                }
+                const auto start = time < std::numeric_limits<Timestamp>::min() + average->window_ms
+                    ? std::numeric_limits<Timestamp>::min() : time - average->window_ms;
+                while (mean_start < mean_end && points[mean_start].time < start) {
+                    sum -= points[mean_start++].value;
+                }
+                const auto count = mean_end - mean_start;
+                if (count >= static_cast<std::size_t>(average->min_samples)) {
+                    derived.points.push_back({time, config.derived_sequence_id,
+                        static_cast<double>(sum / count), project_id});
+                }
                 continue;
             }
             const auto evaluation = evaluateFormula(config, time, cursors);

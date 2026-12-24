@@ -126,6 +126,24 @@ int main() {
     assert(result.violations.size() == 1);
     assert(!result.violations.front().upper_bound);
 
+    // A value on the threshold passes a closed range and fails an open range.
+    auto upper_boundary = upper_only;
+    auto lower_boundary = lower_only;
+    const auto closed_upper = engine.checkConstraints({upper_boundary}, window);
+    upper_boundary.upper_inclusive = false;
+    const auto open_upper = engine.checkConstraints({upper_boundary}, window);
+    assert(closed_upper.violations.size() < open_upper.violations.size());
+
+    lower_boundary.lower_bound = 10.0;
+    const auto closed_lower = engine.checkConstraints({lower_boundary}, window);
+    lower_boundary.lower_inclusive = false;
+    const auto open_lower = engine.checkConstraints({lower_boundary}, window);
+    assert(closed_lower.violations.size() < open_lower.violations.size());
+
+    lower_boundary.upper_bound = lower_boundary.lower_bound;
+    result = engine.checkConstraints({lower_boundary}, window);
+    assert(result.operation.code == OperationCode::InvalidArgument);
+
     ConstraintRule unbounded = single_rule;
     unbounded.constraint_id = "unbounded";
     unbounded.lower_bound.reset();

@@ -31,7 +31,8 @@ public:
 
     // Incrementally inserts or updates constraints by constraint_id.
     OperationResult upsertConstraints(
-        const RuntimeConfigSnapshot<RuntimeConstraintConfig>& snapshot);
+        const RuntimeConfigSnapshot<RuntimeConstraintConfig>& snapshot,
+        const std::vector<std::string>& remove_ids = {});
 
     OperationResult replaceRelations(
         const RuntimeConfigSnapshot<RuntimeRelationConfig>& snapshot);

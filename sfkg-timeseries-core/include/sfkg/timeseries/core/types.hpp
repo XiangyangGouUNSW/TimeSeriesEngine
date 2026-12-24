@@ -3,6 +3,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <memory>
+#include <map>
 #include <optional>
 #include <string>
 #include <unordered_map>
@@ -172,6 +173,14 @@ struct ConstraintRule {
     std::string or_group_id;
     std::string rule_set_id;
     std::string rule_instance_id;
+    bool lower_inclusive{true};
+    bool upper_inclusive{true};
+    std::string member_id;
+    std::vector<std::string> abnormal_postfix;
+    Timestamp duration_ms{};
+    Timestamp cooldown_ms{};
+    std::string event_level;
+    std::string condition;
 };
 
 struct ConstraintTermValue {
@@ -205,6 +214,7 @@ struct ConstraintCheckResult {
     std::size_t pending_count{};
     bool satisfied{false};
     std::vector<ConstraintViolation> violations;
+    std::unordered_map<std::string, std::map<Timestamp, bool>> abnormal_observations;
 };
 
 struct SequenceWindowStatistics {
@@ -354,7 +364,13 @@ struct DerivedLinearCombination {
     double bias{};
 };
 
-using DerivedFormula = std::variant<DerivedLinearCombination, DerivedExpression>;
+struct MovingAverage {
+    SequenceId sequence_id;
+    Timestamp window_ms{};
+    std::int32_t min_samples{1};
+};
+
+using DerivedFormula = std::variant<DerivedLinearCombination, DerivedExpression, MovingAverage>;
 
 struct RuntimeDerivedSeriesConfig {
     SequenceId derived_sequence_id;

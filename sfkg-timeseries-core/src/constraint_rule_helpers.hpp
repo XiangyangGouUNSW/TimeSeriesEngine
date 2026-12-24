@@ -9,6 +9,9 @@
 namespace sfkg::timeseries::core::internal {
 
 inline std::string constraintInstanceKey(const ConstraintRule& rule) {
+    if (!rule.abnormal_postfix.empty() && rule.rule_set_id.empty()) {
+        return "independent:" + rule.constraint_id;
+    }
     // A length prefix avoids collisions even if IDs contain separators.
     return std::to_string(rule.rule_set_id.size()) + ":" +
         rule.rule_set_id + rule.rule_instance_id;
@@ -20,6 +23,32 @@ inline std::string constraintClauseKey(const ConstraintRule& rule) {
         (rule.or_group_id.empty()
             ? "s" + rule.constraint_id
             : "g" + rule.or_group_id);
+}
+
+// Three-valued evaluation: a missing member remains unknown unless a known
+// operand is sufficient to determine the result.
+template <typename Lookup>
+std::optional<bool> evaluateAbnormalCondition(
+    const std::vector<std::string>& tokens, Lookup lookup) {
+    std::vector<std::optional<bool>> stack;
+    for (const auto& token : tokens) {
+        if (token.rfind("id:", 0) == 0) {
+            stack.push_back(lookup(token.substr(3)));
+        } else if (token == "Not" && !stack.empty()) {
+            if (stack.back()) stack.back() = !*stack.back();
+        } else if ((token == "And" || token == "Or") && stack.size() >= 2) {
+            const auto rhs = stack.back();
+            stack.pop_back();
+            const auto lhs = stack.back();
+            const bool decisive = token == "Or";
+            if (lhs == decisive || rhs == decisive) stack.back() = decisive;
+            else if (lhs && rhs) stack.back() = !decisive;
+            else stack.back().reset();
+        } else {
+            return std::nullopt;
+        }
+    }
+    return stack.size() == 1 ? stack.back() : std::nullopt;
 }
 
 enum class ConstraintRuleKind {
@@ -85,9 +114,24 @@ inline bool validateConstraintRule(
     if ((rule.lower_bound && !std::isfinite(*rule.lower_bound)) ||
         (rule.upper_bound && !std::isfinite(*rule.upper_bound)) ||
         (rule.lower_bound && rule.upper_bound &&
-         *rule.lower_bound > *rule.upper_bound)) {
-        *error = "constraint bounds must be finite and ordered";
+         (*rule.lower_bound > *rule.upper_bound ||
+          (*rule.lower_bound == *rule.upper_bound &&
+           (!rule.lower_inclusive || !rule.upper_inclusive))))) {
+        *error = "constraint bounds must define a finite, non-empty interval";
         return false;
+    }
+    if (!rule.abnormal_postfix.empty()) {
+        std::size_t depth = 0;
+        for (const auto& token : rule.abnormal_postfix) {
+            if (token.rfind("id:", 0) == 0 && token.size() > 3) ++depth;
+            else if (token == "Not" && depth >= 1) continue;
+            else if ((token == "And" || token == "Or") && depth >= 2) --depth;
+            else { *error = "invalid abnormal condition"; return false; }
+        }
+        if (depth != 1 || rule.member_id.empty() || rule.duration_ms < 0 || rule.cooldown_ms < 0) {
+            *error = "invalid abnormal rule configuration";
+            return false;
+        }
     }
     if (rule.variable_mapping.empty() || rule.terms.empty()) {
         *error = "constraint mappings and terms must not be empty";

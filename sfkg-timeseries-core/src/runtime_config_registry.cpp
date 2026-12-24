@@ -183,6 +183,15 @@ bool validateDerivedConfig(
         return validateDerivedExpression(*expression, instances, error);
     }
 
+    if (const auto* average = std::get_if<MovingAverage>(&item.formula)) {
+        const auto source = instances.find(average->sequence_id);
+        if (average->window_ms <= 0 || average->min_samples <= 0 ||
+                source == instances.end() || !continuousNumeric(source->second)) {
+            *error = "moving average requires a continuous numeric source, positive window and sample count";
+            return false;
+        }
+        return true;
+    }
     *error = "derived formula is not set";
     return false;
 }
@@ -318,8 +327,8 @@ OperationResult RuntimeConfigRegistry::replaceConstraints(
 
         for (const auto& [variable, sequence_id] : rule.variable_mapping) {
             if (isBlank(variable) ||
-                instance_configs_.find(scopedKey(project_id, sequence_id)) ==
-                    instance_configs_.end()) {
+                (instance_configs_.find(scopedKey(project_id, sequence_id)) == instance_configs_.end() &&
+                 derived_series_.find(scopedKey(project_id, sequence_id)) == derived_series_.end())) {
                 return internal::invalidArgument(
                     "constraint references an unknown sequence: " + sequence_id);
             }
@@ -347,10 +356,12 @@ OperationResult RuntimeConfigRegistry::replaceConstraints(
 }
 
 OperationResult RuntimeConfigRegistry::upsertConstraints(
-    const RuntimeConfigSnapshot<RuntimeConstraintConfig>& snapshot) {
+    const RuntimeConfigSnapshot<RuntimeConstraintConfig>& snapshot,
+    const std::vector<std::string>& remove_ids) {
     const auto project_id = snapshotProject(snapshot.project_id);
     std::unique_lock lock(mutex_);
     auto constraints = constraints_;
+    for (const auto& id : remove_ids) constraints.erase(scopedKey(project_id, id));
     std::unordered_set<std::string> seen_constraint_ids;
 
     for (const auto& item : snapshot.items) {
@@ -368,8 +379,8 @@ OperationResult RuntimeConfigRegistry::upsertConstraints(
 
         for (const auto& [variable, sequence_id] : rule.variable_mapping) {
             if (isBlank(variable) ||
-                instance_configs_.find(scopedKey(project_id, sequence_id)) ==
-                    instance_configs_.end()) {
+                (instance_configs_.find(scopedKey(project_id, sequence_id)) == instance_configs_.end() &&
+                 derived_series_.find(scopedKey(project_id, sequence_id)) == derived_series_.end())) {
                 return internal::invalidArgument(
                     "constraint references an unknown sequence: " + sequence_id);
             }

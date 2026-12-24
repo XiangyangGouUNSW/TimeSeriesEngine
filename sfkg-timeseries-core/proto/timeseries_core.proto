@@ -219,6 +219,14 @@ message ConstraintRule {
   string or_group_id = 7;
   string rule_set_id = 8;
   string rule_instance_id = 9;
+  optional bool lower_inclusive = 10;
+  optional bool upper_inclusive = 11;
+  string member_id = 12;
+  repeated string abnormal_postfix = 13;
+  int64 duration_ms = 14;
+  int64 cooldown_ms = 15;
+  string event_level = 16;
+  string condition = 17;
 }
 
 message ConstraintTermValue {
@@ -297,6 +305,8 @@ message SyncInstanceConfigsRequest {
 message SyncConstraintsRequest {
   repeated RuntimeConstraintConfig items = 1;
   string project_id = 2;
+  repeated string remove_ids = 3;
+  int64 switch_revision = 4;
 }
 
 message SyncRelationsRequest {
@@ -347,12 +357,19 @@ message DerivedBinaryExpression {
   DerivedExpression right = 3;
 }
 
+message MovingAverageConfig {
+  string sequence_id = 1;
+  int64 window_ms = 2;
+  int32 min_samples = 3;
+}
+
 message DerivedSeriesConfig {
   string derived_sequence_id = 1;
   bool enabled = 2;
   oneof formula {
     LinearCombinationConfig linear_combination = 3;
     DerivedExpression expression = 4;
+    MovingAverageConfig moving_average = 6;
   }
   string project_id = 5;
 }
@@ -415,6 +432,8 @@ message ConstraintTransition {
   string transition_id = 3;
   string incident_id = 4;
   Status status = 5;
+  string event_level = 6;
+  string condition = 7;
 }
 
 message IngestRequest {

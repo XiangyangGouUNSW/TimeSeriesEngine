@@ -1,5 +1,6 @@
 #include "sfkg/timeseries/core/grpc/constraint_result_notification_executor.hpp"
 
+#include <algorithm>
 #include <cstdlib>
 #include <iostream>
 #include <utility>
@@ -97,6 +98,22 @@ OperationResult ConstraintResultNotificationExecutor::tryEnqueue(
         check_time_ms,
         std::move(violated_constraint_ids),
         std::move(sequence_ids));
+}
+
+void ConstraintResultNotificationExecutor::cancelPending(
+    const ProjectId& project, const std::string& rule_set,
+    const std::string& instance, const std::string& rule_id) {
+    std::lock_guard lock(mutex_);
+    queue_.erase(std::remove_if(queue_.begin(), queue_.end(), [&](const Event& event) {
+        if (event.project_id != project) return false;
+        if (!rule_set.empty()) {
+            return event.transition.rule_set_id() == rule_set &&
+                event.transition.rule_instance_id() == instance;
+        }
+        return std::find(event.violated_constraint_ids.begin(),
+                         event.violated_constraint_ids.end(), rule_id)
+            != event.violated_constraint_ids.end();
+    }), queue_.end());
 }
 
 void ConstraintResultNotificationExecutor::workerLoop() {

@@ -120,6 +120,7 @@ private:
     struct IngestDiagnostics;
     struct CachedConstraintState {
         std::map<Timestamp, ConstraintViolation> violations;
+        std::map<Timestamp, bool> observations;
         std::uint64_t update_generation{0};
         bool initialized{false};
         bool uncertain{true};
@@ -127,6 +128,15 @@ private:
 
     std::unordered_map<ProjectId, std::unordered_map<std::string, std::string>>
         active_constraint_incidents_;
+    struct AlarmState {
+        std::optional<Timestamp> entered;
+        std::optional<Timestamp> last_alarm;
+        std::optional<Timestamp> last_observation;
+        std::vector<std::string> incidents;
+    };
+    std::unordered_map<ProjectId, std::unordered_map<std::string, AlarmState>> alarms_;
+    std::unordered_map<ProjectId, std::uint64_t> constraint_versions_;
+    std::unordered_map<ProjectId, std::int64_t> applied_constraint_switches_;
     std::uint64_t next_constraint_incident_{0};
 
     IngestPipelineResult processHotIngest(

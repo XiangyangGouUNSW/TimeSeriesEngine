@@ -1,6 +1,7 @@
 #include "sfkg/timeseries/core/constraint_check_engine.hpp"
 
 #include <algorithm>
+#include <set>
 #include <cmath>
 #include <iterator>
 #include <limits>
@@ -55,8 +56,10 @@ bool hasSingleSequence(const ConstraintRule& rule, SequenceId* sequence_id) {
 }
 
 bool isWithinBounds(double value, const ConstraintRule& rule) {
-    return (!rule.lower_bound || value >= *rule.lower_bound) &&
-        (!rule.upper_bound || value <= *rule.upper_bound);
+    return (!rule.lower_bound || value > *rule.lower_bound ||
+            (rule.lower_inclusive && value == *rule.lower_bound)) &&
+        (!rule.upper_bound || value < *rule.upper_bound ||
+            (rule.upper_inclusive && value == *rule.upper_bound));
 }
 
 struct ResolvedTermValue {
@@ -102,7 +105,11 @@ bool evaluateRuleAt(
     }
 
     ++result->evaluated_count;
-    if (!isWithinBounds(evaluated_value, rule)) {
+    const bool within = isWithinBounds(evaluated_value, rule);
+    if (!rule.abnormal_postfix.empty()) {
+        result->abnormal_observations[rule.constraint_id][anchor_time] = within;
+    }
+    if (rule.abnormal_postfix.empty() ? !within : within) {
         std::vector<ConstraintTermValue> term_values;
         term_values.reserve(rule.terms.size());
         for (std::size_t term_index = 0;
@@ -148,12 +155,19 @@ ConstraintCheckResult combineRuleOutcomes(
     std::vector<Clause> clauses;
     std::unordered_map<std::string, std::size_t> clause_index;
     clause_index.reserve(outcomes.size());
+    std::unordered_map<std::string, std::vector<std::size_t>> abnormal_groups;
 
     for (std::size_t index = 0; index < outcomes.size(); ++index) {
         auto& outcome = outcomes[index];
         result.evaluated_count += outcome.result.evaluated_count;
         result.pending_count += outcome.result.pending_count;
+        result.abnormal_observations.insert(outcome.result.abnormal_observations.begin(),
+                                            outcome.result.abnormal_observations.end());
         const auto& rule = *outcome.rule;
+        if (!rule.abnormal_postfix.empty()) {
+            abnormal_groups[internal::constraintInstanceKey(rule)].push_back(index);
+            continue;
+        }
         const auto key = internal::constraintClauseKey(rule);
         auto [found, inserted] = clause_index.emplace(key, clauses.size());
         if (inserted) {
@@ -180,6 +194,45 @@ ConstraintCheckResult combineRuleOutcomes(
                 result.violations.end(),
                 std::make_move_iterator(violations.begin()),
                 std::make_move_iterator(violations.end()));
+        }
+    }
+
+    for (const auto& [key, indices] : abnormal_groups) {
+        const auto& tree = outcomes[indices.front()].rule->abnormal_postfix;
+        std::set<Timestamp> times;
+        std::unordered_map<std::string, std::size_t> members;
+        for (const auto index : indices) {
+            const auto& rule = *outcomes[index].rule;
+            members.emplace(rule.member_id, index);
+            for (const auto& [time, hit] : result.abnormal_observations[rule.constraint_id]) times.insert(time);
+        }
+        for (const auto time : times) {
+            auto hit = internal::evaluateAbnormalCondition(tree, [&](const std::string& id) -> std::optional<bool> {
+                auto member = members.find(id);
+                if (member == members.end()) return std::nullopt;
+                const auto& values = result.abnormal_observations.at(outcomes[member->second].rule->constraint_id);
+                auto value = values.upper_bound(time);
+                return value == values.begin() ? std::nullopt : std::optional<bool>{std::prev(value)->second};
+            });
+            if (!hit.value_or(false)) continue;
+            result.satisfied = false;
+            bool has_evidence = false;
+            for (const auto index : indices) {
+                const auto& violations = outcomes[index].result.violations;
+                const auto evidence = std::find_if(violations.begin(), violations.end(),
+                    [time](const auto& item) { return item.anchor_time == time; });
+                if (evidence != violations.end()) {
+                    result.violations.push_back(*evidence);
+                    has_evidence = true;
+                }
+            }
+            if (!has_evidence) {
+                // A negated member can make the group hit while every atom is outside its range.
+                ConstraintViolation evidence;
+                evidence.constraint_id = outcomes[indices.front()].rule->constraint_id;
+                evidence.anchor_time = time;
+                result.violations.push_back(std::move(evidence));
+            }
         }
     }
 

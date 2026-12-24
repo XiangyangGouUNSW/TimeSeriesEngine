@@ -122,6 +122,14 @@ bool fromProto(
     target->or_group_id = source.or_group_id();
     target->rule_set_id = source.rule_set_id();
     target->rule_instance_id = source.rule_instance_id();
+    target->member_id = source.member_id();
+    target->abnormal_postfix.assign(source.abnormal_postfix().begin(), source.abnormal_postfix().end());
+    target->duration_ms = source.duration_ms();
+    target->cooldown_ms = source.cooldown_ms();
+    target->event_level = source.event_level();
+    target->condition = source.condition();
+    target->lower_inclusive = !source.has_lower_inclusive() || source.lower_inclusive();
+    target->upper_inclusive = !source.has_upper_inclusive() || source.upper_inclusive();
     target->lower_bound = source.has_lower_bound()
         ? std::optional<double>{source.lower_bound()}
         : std::nullopt;
@@ -689,6 +697,12 @@ bool fromProto(
                 return false;
             }
             target->formula = std::move(formula);
+            return true;
+        }
+        case pb::DerivedSeriesConfig::kMovingAverage: {
+            const auto& average = source.moving_average();
+            target->formula = MovingAverage{average.sequence_id(), average.window_ms(),
+                                            average.min_samples() == 0 ? 1 : average.min_samples()};
             return true;
         }
         case pb::DerivedSeriesConfig::FORMULA_NOT_SET:

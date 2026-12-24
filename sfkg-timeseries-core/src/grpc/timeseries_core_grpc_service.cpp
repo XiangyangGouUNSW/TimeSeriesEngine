@@ -1,6 +1,7 @@
 #include "sfkg/timeseries/core/grpc/timeseries_core_grpc_service.hpp"
 
 #include <algorithm>
+#include <set>
 #include <atomic>
 #include <chrono>
 #include <cstdlib>
@@ -404,7 +405,8 @@ ConstraintCheckResult runContinuousConstraintCheck(
     const AlignmentService& alignment_service,
     const ConstraintCheckEngine& constraint_engine,
     const std::optional<ConstraintIncrementalRange>& incremental_range,
-    const ConstraintSequenceCache& sequence_cache) {
+    const ConstraintSequenceCache& sequence_cache,
+    const std::unordered_set<SequenceId>& moving_average_ids) {
     ConstraintCheckResult result;
     result.project_id = project_id;
     result.satisfied = true;
@@ -483,6 +485,8 @@ ConstraintCheckResult runContinuousConstraintCheck(
             return single_result;
         }
         result.evaluated_count += single_result.evaluated_count;
+        result.abnormal_observations.insert(single_result.abnormal_observations.begin(),
+                                            single_result.abnormal_observations.end());
         result.violations.insert(
             result.violations.end(),
             single_result.violations.begin(),
@@ -517,6 +521,27 @@ ConstraintCheckResult runContinuousConstraintCheck(
                 incremental_range->start_time,
                 incremental_range->end_time};
         }
+        // Derived points use source timestamps. Keep exact observations so
+        // missing moving-average samples cannot be filled from another time.
+        const bool exact_samples = multi_sequence_rules.size() == 1 &&
+            std::any_of(window_data.sequence_values.begin(), window_data.sequence_values.end(),
+                [&](const auto& entry) { return moving_average_ids.count(entry.first) != 0; });
+        if (exact_samples) {
+            AlignedWindowData exact;
+            exact.window_start_time = window_data.window_start_time;
+            exact.window_end_time = window_data.window_end_time;
+            exact.project_id = project_id;
+            std::map<Timestamp, AlignedSample> by_time;
+            for (const auto& [id, points] : window_data.sequence_values) {
+                for (const auto& point : points) {
+                    auto& sample = by_time[point.time];
+                    sample.time = point.time;
+                    sample.values[id] = point.value;
+                }
+            }
+            for (auto& [time, sample] : by_time) exact.samples.push_back(std::move(sample));
+            return constraint_engine.checkConstraints(project_id, multi_sequence_rules, exact, range);
+        }
         const auto alignment = range
             ? alignment_service.alignWindowData(
                   project_id,
@@ -543,6 +568,8 @@ ConstraintCheckResult runContinuousConstraintCheck(
             return multi_result;
         }
         result.evaluated_count += multi_result.evaluated_count;
+        result.abnormal_observations.insert(multi_result.abnormal_observations.begin(),
+                                            multi_result.abnormal_observations.end());
         result.pending_count += multi_result.pending_count;
         result.violations.insert(
             result.violations.end(),
@@ -669,11 +696,40 @@ OperationResult withConstraintNotificationFailure(
             converted.rule.project_id = project_id;
             snapshot.items.push_back(std::move(converted));
         }
-        const auto configured =
-            config_registry_.upsertConstraints(snapshot);
+        std::lock_guard state_lock(constraint_state_mutex_);
+        auto& applied = applied_constraint_switches_[project_id];
+        const auto revision = request->switch_revision();
+        if (revision > 0 && revision <= applied) {
+            conversion::toProto(revision == applied ? internal::ok(0, "constraint switch already applied")
+                : internal::invalidArgument("stale constraint switch"), response->mutable_operation());
+            return ::grpc::Status::OK;
+        }
+        const auto previous = config_registry_.allEnabledConstraints(project_id);
+        const std::vector<std::string> removed(request->remove_ids().begin(), request->remove_ids().end());
+        const auto configured = config_registry_.upsertConstraints(snapshot, removed);
         if (isSuccessful(configured.code)) {
-            std::lock_guard state_lock(constraint_state_mutex_);
-            constraint_states_.erase(project_id);
+            if (revision > 0) applied = revision;
+            ++constraint_versions_[project_id];
+            std::unordered_set<std::string> changed(removed.begin(), removed.end());
+            for (const auto& item : snapshot.items) changed.insert(item.rule.constraint_id);
+            std::unordered_set<std::string> affected;
+            for (const auto& rule : previous) {
+                if (!changed.count(rule.constraint_id)) continue;
+                const auto key = internal::constraintInstanceKey(rule);
+                affected.insert(key);
+                constraint_notification_executor_.cancelPending(project_id, rule.rule_set_id,
+                    rule.rule_instance_id, rule.constraint_id);
+                alarms_[project_id].erase(key);
+                if (!removed.empty() || !rule.abnormal_postfix.empty()) {
+                    active_constraint_incidents_[project_id].erase(key);
+                }
+            }
+            for (const auto& rule : previous) {
+                if (!rule.abnormal_postfix.empty() && affected.count(internal::constraintInstanceKey(rule))) {
+                    changed.insert(rule.constraint_id);
+                }
+            }
+            for (const auto& id : changed) constraint_states_[project_id].erase(id);
         }
         conversion::toProto(configured, response->mutable_operation());
         return ::grpc::Status::OK;
@@ -845,7 +901,13 @@ IngestPipelineResult TimeseriesCoreGrpcService::processHotIngest(
     }
 
     const auto config_started = std::chrono::steady_clock::now();
-    const auto enabled_rules = config_registry_.allEnabledConstraints(project_id);
+    std::uint64_t constraint_version;
+    std::vector<ConstraintRule> enabled_rules;
+    {
+        std::lock_guard lock(constraint_state_mutex_);
+        constraint_version = constraint_versions_[project_id];
+        enabled_rules = config_registry_.allEnabledConstraints(project_id);
+    }
     const auto derived_configs = config_registry_.allDerivedSeries(project_id);
     const auto config_finished = std::chrono::steady_clock::now();
     if (diagnostics) {
@@ -868,9 +930,13 @@ IngestPipelineResult TimeseriesCoreGrpcService::processHotIngest(
     };
 
     std::unordered_set<SequenceId> enabled_derived_ids;
+    std::unordered_set<SequenceId> moving_average_ids;
     for (const auto& derived : derived_configs) {
         if (derived.enabled) {
             enabled_derived_ids.insert(derived.derived_sequence_id);
+            if (std::holds_alternative<MovingAverage>(derived.formula)) {
+                moving_average_ids.insert(derived.derived_sequence_id);
+            }
         }
     }
     const bool has_enabled_derived = !enabled_derived_ids.empty();
@@ -1137,7 +1203,7 @@ IngestPipelineResult TimeseriesCoreGrpcService::processHotIngest(
     addIndividually(multi_sequence_rules);
     recordConstraintPrepare();
 
-    const auto run_group = [this, project_id, &mapped_sequence_cache](
+    const auto run_group = [this, project_id, &mapped_sequence_cache, &moving_average_ids](
                                ConstraintGroupSpec group) {
         ConstraintGroupExecution execution;
         execution.rules = group.rules;
@@ -1174,7 +1240,7 @@ IngestPipelineResult TimeseriesCoreGrpcService::processHotIngest(
             alignment_service_,
             constraint_engine_,
             group.range,
-            mapped_sequence_cache);
+            mapped_sequence_cache, moving_average_ids);
         const auto check_finished = std::chrono::steady_clock::now();
         execution.check_ms = std::chrono::duration<double, std::milli>(
             check_finished - check_started).count();
@@ -1277,124 +1343,207 @@ IngestPipelineResult TimeseriesCoreGrpcService::processHotIngest(
         bool any_violated = false;
         {
             std::lock_guard state_lock(constraint_state_mutex_);
-            auto& project_states = constraint_states_[project_id];
-            for (const auto& execution : executions) {
-                for (const auto& rule : execution.rules) {
-                    auto& state = project_states[rule.constraint_id];
-                    if (state.initialized &&
-                        window_update.update_generation <
-                            state.update_generation) {
-                        continue;
-                    }
-                    if (execution.range) {
-                        auto first = state.violations.lower_bound(
-                            execution.range->start_time);
-                        auto last = execution.range->end_time ==
-                                std::numeric_limits<Timestamp>::max()
-                            ? state.violations.end()
-                            : state.violations.upper_bound(
-                                  execution.range->end_time);
-                        state.violations.erase(first, last);
-                        if (window_update.window_start_time) {
-                            state.violations.erase(
-                                state.violations.begin(),
-                                state.violations.lower_bound(
-                                    *window_update.window_start_time));
+            if (constraint_versions_[project_id] == constraint_version) {
+                auto& project_states = constraint_states_[project_id];
+                for (const auto& execution : executions) {
+                    for (const auto& rule : execution.rules) {
+                        auto& state = project_states[rule.constraint_id];
+                        if (state.initialized &&
+                            window_update.update_generation <
+                                state.update_generation) {
+                            continue;
                         }
-                    } else {
-                        state.violations.clear();
-                    }
-                    for (const auto& violation :
-                         execution.result.violations) {
-                        if (violation.constraint_id == rule.constraint_id) {
-                            state.violations[violation.anchor_time] =
-                                violation;
+                        if (execution.range) {
+                            auto first = state.violations.lower_bound(
+                                execution.range->start_time);
+                            auto last = execution.range->end_time ==
+                                    std::numeric_limits<Timestamp>::max()
+                                ? state.violations.end()
+                                : state.violations.upper_bound(
+                                      execution.range->end_time);
+                            state.violations.erase(first, last);
+                            if (window_update.window_start_time) {
+                                state.violations.erase(
+                                    state.violations.begin(),
+                                    state.violations.lower_bound(
+                                        *window_update.window_start_time));
+                            }
+                        } else {
+                            state.violations.clear();
                         }
+                        for (const auto& violation :
+                             execution.result.violations) {
+                            if (violation.constraint_id == rule.constraint_id) {
+                                state.violations[violation.anchor_time] =
+                                    violation;
+                            }
+                        }
+                        if (!rule.abnormal_postfix.empty()) {
+                            if (window_update.window_start_time) {
+                                auto oldest = state.observations.lower_bound(*window_update.window_start_time);
+                                state.observations.erase(state.observations.begin(), oldest);
+                            }
+                            const auto observations = execution.result.abnormal_observations.find(rule.constraint_id);
+                            if (observations != execution.result.abnormal_observations.end()) {
+                                const bool aggregate = rule.terms.front().aggregation != ConstraintAggregation::Sample;
+                                for (const auto& [time, hit] : observations->second) {
+                                    state.observations[aggregate && time > 0 ? time - 1 : time] = hit;
+                                }
+                            }
+                        }
+                        state.initialized = true;
+                        state.uncertain = execution.result.pending_count != 0 ||
+                            (execution.result.evaluated_count == 0 && !execution.range);
+                        state.update_generation =
+                            window_update.update_generation;
                     }
-                    state.initialized = true;
-                    state.uncertain = execution.result.pending_count != 0 ||
-                        (execution.result.evaluated_count == 0 && !execution.range);
-                    state.update_generation =
-                        window_update.update_generation;
                 }
-            }
 
-            using Clauses = std::unordered_map<std::string, std::vector<const ConstraintRule*>>;
-            std::unordered_map<std::string, Clauses> instances;
-            for (const auto& rule : selected_rules) {
-                instances[internal::constraintInstanceKey(rule)][clauseKey(rule)]
-                    .push_back(&rule);
-            }
-            auto& incidents = active_constraint_incidents_[project_id];
-            for (const auto& [instance, clauses] : instances) {
-                std::vector<std::string> violated_ids;
-                std::vector<SequenceId> sequences;
-                bool uncertain = false;
-                const ConstraintRule* identity = nullptr;
-                for (const auto& [key, clause] : clauses) {
-                    bool passed = false;
-                    bool unknown = false;
-                    for (const auto* rule : clause) {
-                        identity = rule;
-                        const auto found = project_states.find(rule->constraint_id);
-                        if (found == project_states.end() || !found->second.initialized) {
-                            unknown = true;
-                        } else if (found->second.violations.empty()) {
-                            unknown |= found->second.uncertain;
-                            passed |= !found->second.uncertain;
+                using Clauses = std::unordered_map<std::string, std::vector<const ConstraintRule*>>;
+                std::unordered_map<std::string, Clauses> instances;
+                for (const auto& rule : selected_rules) {
+                    instances[internal::constraintInstanceKey(rule)][clauseKey(rule)]
+                        .push_back(&rule);
+                }
+                auto& incidents = active_constraint_incidents_[project_id];
+                for (const auto& [instance, clauses] : instances) {
+                    const auto& definition = *clauses.begin()->second.front();
+                    if (!definition.abnormal_postfix.empty()) {
+                        std::unordered_map<std::string, const CachedConstraintState*> members;
+                        std::vector<std::string> ids;
+                        std::vector<SequenceId> sequences;
+                        std::set<Timestamp> times;
+                        auto& alarm = alarms_[project_id][instance];
+                        for (const auto& [clause, rules] : clauses) {
+                            for (const auto* rule : rules) {
+                                const auto& state = project_states[rule->constraint_id];
+                                members.emplace(rule->member_id, &state);
+                                ids.push_back(rule->constraint_id);
+                                for (const auto& id : sequenceIdsFor(*rule)) appendUnique(&sequences, id);
+                                for (const auto& [time, hit] : state.observations) {
+                                    if (!alarm.last_observation || time >= *alarm.last_observation) times.insert(time);
+                                }
+                            }
                         }
-                    }
-                    if (passed) {
+                        const auto notify = [&](Timestamp time, const std::string& id, bool hit) {
+                            pb::ConstraintTransition transition;
+                            transition.set_rule_set_id(definition.rule_set_id);
+                            transition.set_rule_instance_id(definition.rule_instance_id);
+                            transition.set_incident_id(id);
+                            transition.set_transition_id(id + (hit ? "-violated" : "-recovered"));
+                            transition.set_status(hit ? pb::ConstraintTransition::VIOLATED : pb::ConstraintTransition::RECOVERED);
+                            transition.set_event_level(definition.event_level);
+                            transition.set_condition(definition.condition);
+                            const auto queued = constraint_notification_executor_.tryEnqueue(
+                                project_id, time, hit ? ids : std::vector<std::string>{}, sequences, transition);
+                            if (isSuccessful(notification.code)) notification = queued;
+                            return isSuccessful(queued.code);
+                        };
+                        const auto first_time = window_update.affected_start_time.value_or(0);
+                        for (const auto time : times) {
+                            if (!alarm.last_observation && time < first_time) continue;
+                            // Evaluate the latest known value of each member at this observation time.
+                            const auto hit = internal::evaluateAbnormalCondition(definition.abnormal_postfix,
+                                [&](const std::string& id) -> std::optional<bool> {
+                                    const auto member = members.find(id);
+                                    if (member == members.end()) return std::nullopt;
+                                    const auto& observations = member->second->observations;
+                                    const auto value = observations.upper_bound(time);
+                                    return value == observations.begin() ? std::nullopt
+                                        : std::optional<bool>{std::prev(value)->second};
+                                });
+                            if (!hit) continue;
+                            if (!*hit) {
+                                alarm.entered.reset();
+                                while (!alarm.incidents.empty() && notify(time, alarm.incidents.back(), false))
+                                    alarm.incidents.pop_back();
+                                if (!alarm.incidents.empty()) break;
+                            } else {
+                                any_violated = true;
+                                if (!alarm.entered) alarm.entered = time;
+                                const bool due = definition.cooldown_ms == 0 ? alarm.incidents.empty()
+                                    : (!alarm.last_alarm || time - *alarm.last_alarm >= definition.cooldown_ms);
+                                if (due && time - *alarm.entered >= definition.duration_ms) {
+                                    const auto id = std::to_string(std::chrono::system_clock::now().time_since_epoch().count())
+                                        + "-" + std::to_string(++next_constraint_incident_);
+                                    if (!notify(time, id, true)) break;
+                                    alarm.incidents.push_back(id);
+                                    alarm.last_alarm = time;
+                                }
+                            }
+                            alarm.last_observation = time;
+                        }
                         continue;
                     }
-                    if (unknown) {
-                        uncertain = true;
-                        continue;
-                    }
-                    for (const auto* rule : clause) {
-                        violated_ids.push_back(rule->constraint_id);
-                        for (const auto& id : sequenceIdsFor(*rule)) {
-                            appendUnique(&sequences, id);
+                    std::vector<std::string> violated_ids;
+                    std::vector<SequenceId> sequences;
+                    bool uncertain = false;
+                    const ConstraintRule* identity = nullptr;
+                    for (const auto& [key, clause] : clauses) {
+                        bool passed = false;
+                        bool unknown = false;
+                        for (const auto* rule : clause) {
+                            identity = rule;
+                            const auto found = project_states.find(rule->constraint_id);
+                            if (found == project_states.end() || !found->second.initialized) {
+                                unknown = true;
+                            } else if (found->second.violations.empty()) {
+                                unknown |= found->second.uncertain;
+                                passed |= !found->second.uncertain;
+                            }
+                        }
+                        if (passed) {
+                            continue;
+                        }
+                        if (unknown) {
+                            uncertain = true;
+                            continue;
+                        }
+                        for (const auto* rule : clause) {
+                            violated_ids.push_back(rule->constraint_id);
+                            for (const auto& id : sequenceIdsFor(*rule)) {
+                                appendUnique(&sequences, id);
+                            }
                         }
                     }
-                }
-                const auto active = incidents.find(instance);
-                const bool violated = !violated_ids.empty();
-                any_violated |= violated;
-                if (violated == (active != incidents.end()) ||
-                    (!violated && uncertain)) {
-                    continue;
-                }
-                pb::ConstraintTransition transition;
-                transition.set_rule_set_id(identity->rule_set_id);
-                transition.set_rule_instance_id(identity->rule_instance_id);
-                transition.set_status(violated ? pb::ConstraintTransition::VIOLATED :
-                    pb::ConstraintTransition::RECOVERED);
-                if (violated) {
-                    transition.set_incident_id(
-                        std::to_string(std::chrono::system_clock::now().time_since_epoch().count()) +
-                        "-" + std::to_string(++next_constraint_incident_));
-                } else {
-                    transition.set_incident_id(active->second);
-                }
-                transition.set_transition_id(transition.incident_id() +
-                    (violated ? "-violated" : "-recovered"));
-                const auto queued = constraint_notification_executor_.tryEnqueue(
-                    project_id,
-                    window_update.affected_end_time.value_or(
-                        window_update.window_start_time.value_or(0)),
-                    std::move(violated_ids), std::move(sequences), transition);
-                if (isSuccessful(queued.code)) {
+                    const auto active = incidents.find(instance);
+                    const bool violated = !violated_ids.empty();
+                    any_violated |= violated;
+                    if (violated == (active != incidents.end()) ||
+                        (!violated && uncertain)) {
+                        continue;
+                    }
+                    pb::ConstraintTransition transition;
+                    transition.set_rule_set_id(identity->rule_set_id);
+                    transition.set_rule_instance_id(identity->rule_instance_id);
+                    transition.set_status(violated ? pb::ConstraintTransition::VIOLATED :
+                        pb::ConstraintTransition::RECOVERED);
                     if (violated) {
-                        incidents.emplace(instance, transition.incident_id());
+                        transition.set_incident_id(
+                            std::to_string(std::chrono::system_clock::now().time_since_epoch().count()) +
+                            "-" + std::to_string(++next_constraint_incident_));
                     } else {
-                        incidents.erase(active);
+                        transition.set_incident_id(active->second);
                     }
-                    if (isSuccessful(notification.code)) {
+                    transition.set_transition_id(transition.incident_id() +
+                        (violated ? "-violated" : "-recovered"));
+                    const auto queued = constraint_notification_executor_.tryEnqueue(
+                        project_id,
+                        window_update.affected_end_time.value_or(
+                            window_update.window_start_time.value_or(0)),
+                        std::move(violated_ids), std::move(sequences), transition);
+                    if (isSuccessful(queued.code)) {
+                        if (violated) {
+                            incidents.emplace(instance, transition.incident_id());
+                        } else {
+                            incidents.erase(active);
+                        }
+                        if (isSuccessful(notification.code)) {
+                            notification = queued;
+                        }
+                    } else {
                         notification = queued;
                     }
-                } else {
-                    notification = queued;
                 }
             }
         }

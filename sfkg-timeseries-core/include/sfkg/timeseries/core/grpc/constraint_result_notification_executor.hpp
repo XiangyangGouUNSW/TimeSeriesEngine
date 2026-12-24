@@ -32,6 +32,9 @@ public:
         std::vector<std::string> violated_constraint_ids,
         std::vector<SequenceId> sequence_ids,
         pb::ConstraintTransition transition = {});
+    void cancelPending(const ProjectId& project_id, const std::string& rule_set,
+                       const std::string& instance, const std::string& rule_id);
+
     OperationResult tryEnqueue(
         Timestamp check_time_ms,
         std::vector<std::string> violated_constraint_ids,
