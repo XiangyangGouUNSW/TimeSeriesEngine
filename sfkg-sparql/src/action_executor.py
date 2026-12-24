@@ -90,6 +90,9 @@ def send_action(action_def, body, max_attempts=1, timeout=5.0):
 def execute_actions(platform, project_id, actions, row_bindings, max_attempts=1):
     """规则命中后按绑定顺序执行动作，返回 ActionReceipt 列表。
 
+    首选平台「动作直接调用」接口（2026-12-24 新增，平台发 webhook、回执统一落库）；
+    平台没有该接口（旧部署）时回退到本地取定义 + 自己发 HTTP。
+
     actions: [{action_id, param_bindings: {field: var}}]
     row_bindings: SELECT 首行的变量绑定 {var: value}
     """
@@ -108,22 +111,43 @@ def execute_actions(platform, project_id, actions, row_bindings, max_attempts=1)
             "started_at_ms": now_ms(),
             "ended_at_ms": now_ms(),
         }
+        # 平台 invoke 只传绑定的字段（params.body 深度合并进动作模板 body）
+        body = {
+            field: row_bindings[var]
+            for field, var in (binding.get("param_bindings") or {}).items()
+            if var in (row_bindings or {})
+        } or None
         try:
-            action_def = platform.get_action(project_id, action_id)
-            receipt["action_code"] = action_def.get("code", "")
-            body = fill_body(action_def.get("body"),
-                             binding.get("param_bindings"), row_bindings)
-            result = send_action(action_def, body, max_attempts=max_attempts)
-            receipt.update({
-                "success": result["success"],
-                "http_status": result["http_status"],
-                "response_body": result["response_body"],
-                "error": result["error"],
-                "attempts": result["attempts"],
-            })
-            receipt["request_body_json"] = json.dumps(body, ensure_ascii=False)[:4000]
-        except Exception as exc:  # 动作取定义失败等
-            receipt["error"] = f"action prepare failed: {exc}"[:500]
-        receipt["ended_at_ms"] = now_ms()
+            result = platform.invoke_action(project_id, action_id, body=body)
+            receipt.update(result)
+            receipt["ended_at_ms"] = now_ms()
+        except Exception:
+            receipt = _execute_local_fallback(
+                platform, project_id, binding, row_bindings, receipt,
+                max_attempts=max_attempts)
         receipts.append(receipt)
     return receipts
+
+
+def _execute_local_fallback(platform, project_id, binding, row_bindings,
+                            receipt, max_attempts=1):
+    """平台无 invoke 接口（旧部署）时的兜底：取动作定义 + 本地发 HTTP。"""
+    action_id = binding.get("action_id")
+    try:
+        action_def = platform.get_action(project_id, action_id)
+        receipt["action_code"] = action_def.get("code", "")
+        body = fill_body(action_def.get("body"),
+                         binding.get("param_bindings"), row_bindings)
+        result = send_action(action_def, body, max_attempts=max_attempts)
+        receipt.update({
+            "success": result["success"],
+            "http_status": result["http_status"],
+            "response_body": result["response_body"],
+            "error": result["error"],
+            "attempts": result["attempts"],
+        })
+        receipt["request_body_json"] = json.dumps(body, ensure_ascii=False)[:4000]
+    except Exception as exc:
+        receipt["error"] = f"action execution failed: {exc}"[:500]
+    receipt["ended_at_ms"] = now_ms()
+    return receipt

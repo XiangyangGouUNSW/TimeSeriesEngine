@@ -80,3 +80,20 @@ class CheckQueue:
         with self._rule_lock(rule["rule_id"]):
             check = self._engine.execute_check(rule, context)
             self._store.save_check(check)
+        self._log_check(check)
+
+    @staticmethod
+    def _log_check(check):
+        """联调可见性：每次检查完成打印一行（含命中行数与动作结果）。"""
+        receipts = check.get("action_receipts") or []
+        receipt_summary = ", ".join(
+            f"{r.get('action_code') or r.get('action_id')}:"
+            f"{'ok' if r.get('success') else 'FAILED'}"
+            for r in receipts) or "-"
+        line = (f"check done: id={check.get('check_id')} rule={check.get('rule_id')} "
+                f"status={check.get('status')} device={check.get('entity_name') or '-'} "
+                f"rows={len(check.get('select_rows') or [])} actions=[{receipt_summary}]")
+        if check.get("status") in ("FAILED", "INSUFFICIENT"):
+            LOG.warning("%s message=%s", line, check.get("message") or "-")
+        else:
+            LOG.info("%s", line)

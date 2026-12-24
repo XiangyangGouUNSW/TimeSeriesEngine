@@ -1,13 +1,16 @@
 """平台（本体平台/gBuilder）HTTP 客户端。
 
-只调两个接口：
-  - POST /internal/v1/graphs/{graphId}/queries/execute  （SPARQL 只读查询）
-  - GET  /internal/v1/projects/{projectId}/actions/{actionId} （动作定义）
+调用接口：
+  - POST /internal/v1/graphs/{graphId}/queries/execute      （SPARQL 只读查询）
+  - POST /internal/v1/projects/{pid}/actions/{aid}/invoke   （动作直接调用，平台发 webhook）
+  - GET  /internal/v1/projects/{projectId}/actions/{actionId} （动作定义，本地发送兜底用）
 
 响应解析做防御性处理：平台响应外层为 {"code":0,"msg":"","data":...}；
 SPARQL 结果兼容 {rows:[...], truncated} 与标准 SPARQL JSON（head/results）。
 """
+import json
 import os
+import time
 
 import requests
 
@@ -116,11 +119,17 @@ class PlatformClient:
         return payload
 
     def execute_sparql(self, graph_id, query):
-        """执行只读 SPARQL，返回 {ask, rows, truncated}。"""
+        """执行只读 SPARQL，返回 {ask, rows, truncated}。
+
+        平台约定（与 S 端 GraphApiClient 一致）：
+          - language 必须小写 "sparql"，另带 operator 标识调用方；
+          - 查询必须 SELECT 开头、只读、不能用 PREFIX（写全 IRI）。
+        """
         url = f"{self._base}/graphs/{graph_id}/queries/execute"
         try:
             resp = requests.post(
-                url, json={"language": "SPARQL", "query": query},
+                url, json={"language": "sparql", "operator": "sparql-rule",
+                           "query": query},
                 headers=self._headers(), timeout=self._timeout)
         except requests.RequestException as exc:
             raise PlatformError(f"platform unreachable: {exc}")
@@ -129,6 +138,58 @@ class PlatformClient:
         if data is None and isinstance(payload, dict):
             data = payload  # 假平台可能直接返回 data 内容
         return _parse_sparql_result(data)
+
+    def invoke_action(self, project_id, action_id, body=None, entities=None):
+        """直接调用平台动作（2026-12-24 新增接口），平台负责发 webhook 并返回回执。
+
+        返回归一化回执 dict：
+          {action_id, action_code, success, http_status, request_body_json,
+           response_body, error, attempts, started_at_ms, ended_at_ms}
+        """
+        url = f"{self._base}/projects/{project_id}/actions/{action_id}/invoke"
+        payload = {}
+        if entities:
+            payload["entities"] = entities
+        if body is not None:
+            payload["params"] = {"body": body}
+        try:
+            resp = requests.post(url, json=payload,
+                                 headers=self._headers(), timeout=self._timeout)
+        except requests.RequestException as exc:
+            raise PlatformError(f"platform unreachable: {exc}")
+        receipt = self._check_response(resp)
+        if isinstance(receipt, dict):
+            data = receipt.get("data") if "data" in receipt else receipt
+        else:
+            data = receipt
+        if not isinstance(data, dict):
+            raise PlatformError("action invoke returned malformed receipt")
+
+        def _ts(value):
+            if value is None:
+                return int(time.time() * 1000)
+            if isinstance(value, (int, float)):
+                return int(value * 1000) if value < 10**12 else int(value)
+            try:
+                from datetime import datetime
+                parsed = datetime.fromisoformat(str(value).replace("Z", "+00:00"))
+                return int(parsed.timestamp() * 1000)
+            except ValueError:
+                return int(time.time() * 1000)
+
+        return {
+            "action_id": data.get("actionId", action_id),
+            "action_code": data.get("actionCode", ""),
+            "success": data.get("status") == "success",
+            "http_status": int(data.get("httpStatus") or 0),
+            "request_body_json": json.dumps(data.get("requestBody") or {},
+                                            ensure_ascii=False)[:4000],
+            "response_body": (data.get("responseBody") or "")[:2000],
+            "error": data.get("error") or "",
+            "attempts": int(data.get("attempts") or 1),
+            "started_at_ms": _ts(data.get("startedAt")),
+            "ended_at_ms": _ts(data.get("endedAt")),
+        }
 
     def get_action(self, project_id, action_id):
         """读取动作定义 {name, code, method, url, queryParams, headers, body}。"""

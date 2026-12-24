@@ -5,9 +5,10 @@ server:
   port: 50054               # 规则模块 gRPC 端口
 
 platform:
-  # 平台 HTTP（图谱）地址。enabled=false 时使用假平台（开发联调用）。
-  enabled: false
-  base_url: "http://127.0.0.1:8004/internal/v1"
+  # 平台 HTTP（图谱）地址（联调：本体平台在 222.29.156.141，内部接口 8004）。
+  # enabled=false 时使用假平台（开发自测用，tools/fake_platform_server.py）。
+  enabled: true
+  base_url: "http://222.29.156.141:8004/internal/v1"
   # 鉴权凭据从环境变量读取：
   #   SPARQL_PLATFORM_TOKEN      平台服务 JWT（scope proxy:gb）
   #   SPARQL_PLATFORM_SCENE_IDS  逗号分隔的场景 ID
@@ -18,7 +19,8 @@ platform:
 watch:
   # 订阅同步：推给写图谱侧（S 端）的 AttributeWatchService。
   # S 端实现该服务前保持 false（模块可独立运行，订阅同步降级为仅本地索引）。
-  enabled: false
+  # 联调第 2 步起改为 true；S 端不在线时模块自动重试，不影响其他功能。
+  enabled: true
   address: "127.0.0.1:9105"
   retry_backoff_seconds: [1, 2, 3]
   reconcile_interval_seconds: 60   # 全量对账推送周期

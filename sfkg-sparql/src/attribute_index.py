@@ -2,12 +2,28 @@
 
 内存结构，启动时从规则表重建；规则增删改时增量维护。
 同时维护 rule_id → 属性集合，供订阅同步计算差量。
+
+标识归一化：平台把属性值打包在 properties_json（键=属性名），S 端通知的
+property_iri 可能是完整 IRI 也可能是属性名（实例配置 propertyIri 缺省回退
+attributeName）。因此每个触发属性同时用「完整 IRI」和「本地名」两个键入索引，
+通知带哪种都能命中。
 """
 import threading
+
+from src.sparql_extract import local_name
 
 
 def _attr_key(graph_id, property_iri):
     return (graph_id or "", property_iri or "")
+
+
+def _keys(graph_id, property_iri):
+    """(graphId, IRI) 与 (graphId, 本地名) 两个索引键（本地名=IRI 时只留一个）。"""
+    keys = {_attr_key(graph_id, property_iri)}
+    name = local_name(property_iri)
+    if name and name != property_iri:
+        keys.add(_attr_key(graph_id, name))
+    return keys
 
 
 class AttributeIndex:
@@ -23,10 +39,10 @@ class AttributeIndex:
             self._by_rule = {}
             for rule in rules:
                 rule_graph = rule.get("graph_id") or ""
-                attrs = {
-                    _attr_key(a.get("graph_id") or rule_graph, a.get("property_iri"))
-                    for a in (rule.get("trigger_attributes") or [])
-                }
+                attrs = set()
+                for a in (rule.get("trigger_attributes") or []):
+                    attrs |= _keys(a.get("graph_id") or rule_graph,
+                                   a.get("property_iri"))
                 if not attrs:
                     # 触发属性为空时按规则所属图谱兜底：退化为全图监听，
                     # 用 ("*", "") 表示任意属性更新都触发该规则。
@@ -38,10 +54,12 @@ class AttributeIndex:
     def add_rule(self, rule_id, attributes, graph_id):
         """attributes: [{property_iri, graph_id?}]（缺省 graph_id 用参数值）。"""
         with self._lock:
-            attrs = {
-                _attr_key(a.get("graph_id") or graph_id or "", a.get("property_iri"))
-                for a in attributes
-            } or {("*", "")}
+            attrs = set()
+            for a in attributes:
+                attrs |= _keys(a.get("graph_id") or graph_id or "",
+                               a.get("property_iri"))
+            if not attrs:
+                attrs = {("*", "")}
             self._by_rule[rule_id] = attrs
             for key in attrs:
                 self._index.setdefault(key, set()).add(rule_id)

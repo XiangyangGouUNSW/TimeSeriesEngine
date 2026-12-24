@@ -159,6 +159,9 @@ class SparqlRuleServicer(pb_grpc.SparqlRuleServiceServicer):
             "trigger": {"type": "MANUAL", "note": request.trigger_note or ""},
         })
         self._store.save_check(check)
+        LOG.info("manual invoke done: rule=%s status=%s device=%s rows=%d %s",
+                 rule["rule_id"], check["status"], check["entity_name"] or "-",
+                 len(check["select_rows"]), check["message"] or "")
         pc.check_to_pb(check, response.check)
         return response
 
@@ -168,6 +171,10 @@ class SparqlRuleServicer(pb_grpc.SparqlRuleServiceServicer):
         response = pb.NotifyAck()
         event = pc.attribute_event_from_pb(request)
         rule_ids = self._index.lookup(event["graph_id"], event["property_iri"])
+        LOG.info("attribute update received: graph=%s entity=%s property=%s "
+                 "value=%s source=%s matched_rules=%s",
+                 event["graph_id"], event["entity_iri"], event["property_iri"],
+                 event["value"], event["source"], sorted(rule_ids))
         if not rule_ids:
             response.accepted = True
             response.message = "no rule watches this attribute"

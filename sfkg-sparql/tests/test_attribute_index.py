@@ -14,9 +14,12 @@ def test_add_lookup_remove():
 
     index.remove_rule("rule_1")
     assert index.lookup("g_1", "http://x/temperature") == set()
+    # 本地名别名仍然生效：通知带全 IRI 或属性名都能命中
+    assert index.lookup("g_1", "pressure") == {"rule_2"}
 
-    assert index.all_watched() == {("g_1", "http://x/pressure")}
-    assert index.attributes_of("rule_2") == {("g_1", "http://x/pressure")}
+    # 每个属性同时注册「完整 IRI」和「本地名」两个键
+    assert index.all_watched() == {("g_1", "http://x/pressure"), ("g_1", "pressure")}
+    assert index.attributes_of("rule_2") == {("g_1", "http://x/pressure"), ("g_1", "pressure")}
 
 
 def test_empty_attrs_falls_back_to_wildcard():

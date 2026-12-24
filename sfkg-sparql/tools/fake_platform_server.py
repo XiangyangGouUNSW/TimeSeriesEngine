@@ -107,6 +107,11 @@ class Handler(BaseHTTPRequestHandler):
                 iri = URIRef(entity["iri"])
                 graph.add((iri, RDF.type, URIRef(entity["type"])))
                 for prop, value in (entity.get("attributes") or {}).items():
+                    if prop == "properties_json" and isinstance(value, str):
+                        # 模拟真实平台：业务属性打包在 properties_json 字符串里
+                        graph.add((iri, URIRef("http://gbuilder.org/knowledge/properties_json"),
+                                   Literal(value)))
+                        continue
                     # 字符串值以 http(s):// 开头按 IRI 存储（枚举类属性），其余按字面量
                     if isinstance(value, str) and value.startswith(("http://", "https://")):
                         graph.add((iri, URIRef(prop), URIRef(value)))
@@ -125,6 +130,51 @@ class Handler(BaseHTTPRequestHandler):
             return self._send(200, {"code": 0, "msg": "",
                                     "data": {"actions": len(payload.get("actions") or {})}})
 
+        # /internal/v1/projects/{pid}/actions/{aid}/invoke —— 动作直接调用
+        if path.startswith("/internal/v1/projects/") and path.endswith("/invoke"):
+            parts = path.strip("/").split("/")
+            if len(parts) == 7 and parts[5] == "actions":
+                project_id, action_id = parts[4], parts[6]
+                with LOCK:
+                    action_def = ACTIONS.get((project_id, action_id))
+                if action_def is None:
+                    return self._send(200, {"code": 2000003, "msg": "动作不存在",
+                                            "data": None})
+                merged = dict(action_def.get("body") or {})
+                if isinstance(merged, dict):
+                    override = ((payload.get("params") or {}).get("body") or {})
+                    if isinstance(override, dict):
+                        merged.update(override)
+                import requests as _requests
+                try:
+                    resp = _requests.request(
+                        action_def.get("method", "POST").upper(),
+                        action_def.get("url", ""),
+                        params=action_def.get("queryParams") or {},
+                        headers=action_def.get("headers") or {},
+                        json=merged, timeout=5)
+                    ok, status, text = resp.status_code < 400, resp.status_code, (resp.text or "")[:2000]
+                except Exception as exc:
+                    ok, status, text = False, 0, ""
+                    error = str(exc)[:500]
+                else:
+                    error = "" if ok else f"http {status}"
+                receipt = {
+                    "violationId": "manual-fake", "ruleId": "",
+                    "actionId": action_id,
+                    "actionCode": action_def.get("code", ""),
+                    "method": action_def.get("method", "POST"),
+                    "target": action_def.get("url", ""),
+                    "requestBody": merged,
+                    "status": "success" if ok else "failed",
+                    "httpStatus": status,
+                    "responseBody": text,
+                    "error": error,
+                    "attempts": 1, "maxAttempts": 1,
+                }
+                return self._send(200, {"code": 0, "msg": "", "data": receipt})
+            return self._send(404, {"code": 2000003, "msg": "not found", "data": None})
+
         parts = path.strip("/").split("/")
         # /internal/v1/graphs/{gid}/queries/execute
         if (len(parts) == 6 and parts[0:2] == ["internal", "v1"]
@@ -134,7 +184,6 @@ class Handler(BaseHTTPRequestHandler):
             query = payload.get("query")
             if not query:
                 return self._send(200, {"code": 2000006, "msg": "query required", "data": None})
-            print("=== received query ===\n" + query + "\n=== end query ===", flush=True)
             try:
                 result = execute_sparql(graph_id, query)
                 return self._send(200, result)

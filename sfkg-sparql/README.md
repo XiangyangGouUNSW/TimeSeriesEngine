@@ -6,18 +6,32 @@ SPARQL 规则的**第一入口**：平台前端不接受 SPARQL 输入，规则�
 - 图谱平台只作为**数据源**（属性值 + 只读 SPARQL 查询）与**动作配置仓库**（复用
   `/internal/v1/projects/{projectId}/actions` 的 webhook 动作定义）；
 - v0 不解析时序约束（条件抽取/静态属性折叠/下发 C 端为后续补丁），检查 =
-  属性更新 → 执行原 SPARQL（VALUES 限定设备）→ 命中 → 填参发动作 → 记账。
+  属性更新 → 执行原 SPARQL（VALUES 限定设备）→ 命中 → 填参发动作 → 记账；
+- **直接平台执行**：原 SPARQL + VALUES 设备限定直接发给平台 `queries/execute`，
+  判定命中与否——图谱侧改为独立三元组存储属性后，数值 FILTER 由平台端直接求值
+  （老师拍板方案，不做本地子图镜像）。
 
 ## 总体流程
 
 ```
-注册：SPARQL 原文 + 设备变量 + 触发属性 + 动作绑定 → 建属性反向索引
+注册：SPARQL 原文 + 设备变量 + 触发属性 + 动作绑定 → 建属性反向索引（IRI+本地名双键）
 触发：写图谱侧写完属性 → NotifyAttributeUpdated（订阅式：写图谱侧只通知被监督属性）
-检查：原 SPARQL + VALUES ?<deviceVar> { <entityIri> } → 平台 queries/execute
+检查：原 SPARQL + VALUES ?<deviceVar> { <entityIri> } → 平台 queries/execute 直接执行
 判定：ASK true / SELECT ≥1 行 = HIT；零行 = MISS；缺失按策略 = INSUFFICIENT；执行失败 = FAILED
 动作：HIT 时按 paramBindings 填空（动作body字段 ← SELECT变量）→ 发 webhook → 回执
 记录：CheckRecord + ActionReceipt 落 SQLite，QueryChecks/GetCheck 查询
 ```
+
+## 规则 SPARQL 写法约定
+
+1. **设备类型用 `has_type` 字符串**：当前图谱没有 `rdf:type`，设备类型是
+   `?press gb:has_type "Equipment"`（`gb:` = `http://gbuilder.org/knowledge/`）；
+2. **属性引用本体属性 IRI**：图谱侧改为独立三元组存储后，属性值以谓词 IRI 形式
+   存在，规则直接引用该 IRI（如 `f:OT ?ot`），数值比较由平台求值
+   （数值需以类型化字面量存储）；当前过渡期 properties_json 形态下数值规则暂不生效；
+3. **deviceVar 需显式声明**：自动提取依赖 `rdf:type`，当前图谱无此谓词，注册时
+   必须提供 `deviceVar`（如 `press`）；
+4. 规则查询发给平台执行，**必须 SELECT 开头、不能用 PREFIX（写全 IRI）**。
 
 ## 目录
 
@@ -42,6 +56,26 @@ PyYAML/rdflib）。推荐 conda 环境：
 pip install -r requirements.txt
 tools/gen_proto.sh                     # 生成 generated/ stub
 ```
+
+## 联调一条命令（推荐）
+
+```bash
+python tools/lianlian.py
+```
+
+自动完成：清旧进程 → 起 webhook 接收器 → 起模块服务 → 保证联调规则已注册
+（幂等，含动作绑定）→ 手动自检（命中/回执/接收器）→ **实时滚动模块日志**。
+刘逸彬灌数据后，同一终端直接看到 `attribute update received` / `check done`。
+`Ctrl+C` 退出并自动停掉模块服务。
+
+**灌数据 + 全链路验证**（另开终端，需刘逸彬已建好新项目实例+图谱绑定）：
+
+```bash
+python tools/feed_data.py --value 231.5
+```
+
+自动：登录 S 端 → 按「充电桩001/volt」找实例序列 → 灌数据 → 等 10s flush
+→ 查检查记录 → 打印触发链路结果和 webhook 收到的包。
 
 ## 运行（开发联调三终端）
 

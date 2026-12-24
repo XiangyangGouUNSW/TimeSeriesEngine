@@ -59,3 +59,13 @@ def extract_from_sparql(sparql_text):
                 property_iris.append(iri)
 
     return (str(device_var) if device_var is not None else None, property_iris)
+
+
+def local_name(iri):
+    """IRI 的本地名（取最后一个 / 或 # 之后的部分），用于与 properties_json 键对应。"""
+    text = (iri or "")
+    for sep in ("#", "/"):
+        idx = text.rfind(sep)
+        if idx >= 0:
+            return text[idx + 1:]
+    return text

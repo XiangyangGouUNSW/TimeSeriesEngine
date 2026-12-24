@@ -27,8 +27,13 @@ def _quote_literal(value):
 
 
 def _values_clause(var, iri):
-    """VALUES ?var { <iri> } —— 设备限定。"""
+    """VALUES ?var { <iri> } —— 设备限定（标准引擎生效）。"""
     return f"VALUES ?{var} {{ <{iri}> }} "
+
+
+def _filter_clause(var, iri):
+    """FILTER(?var = <iri>) —— 设备限定（联调平台 gStore 忽略 VALUES，实测需要）。"""
+    return f"FILTER(?{var} = <{iri}>) "
 
 
 def _bindings_clause(bindings):
@@ -46,11 +51,18 @@ def _bindings_clause(bindings):
 
 
 def build_bound_query(sparql_text, device_var, device_iri, bindings=None):
-    """原 SPARQL + 注入限定（不改写原语句，只加 VALUES 绑定）。"""
+    """原 SPARQL + 注入限定（不改写原语句）。
+
+    设备限定注入两重保险：
+      - FILTER(?var = <iri>)：联调平台 gStore 实测忽略 VALUES，FILTER 精确匹配才生效；
+      - VALUES ?var { <iri> }：标准 SPARQL 引擎下进一步收紧。
+    两者语义一致（同一设备），任何引擎下都正确。
+    """
     query = sparql_text.strip()
     clauses = ""
     if device_var and device_iri:
-        clauses += _values_clause(device_var.lstrip("?$"), device_iri)
+        var = device_var.lstrip("?$")
+        clauses += _filter_clause(var, device_iri) + _values_clause(var, device_iri)
     if bindings:
         clauses += _bindings_clause(bindings)
     if not clauses:
@@ -111,6 +123,8 @@ def execute_check(platform, rule, context, max_attempts=1):
         check["message"] = "attribute update without device binding"
         return check
 
+    # 直接交给平台执行：原 SPARQL + VALUES 设备限定（图谱改为独立三元组存储后，
+    # 属性谓词与数值类型由平台负责，gStore 端可直接做数值比较）。
     query = build_bound_query(
         rule.get("sparql_text", ""),
         rule.get("device_var", ""),
@@ -123,7 +137,6 @@ def execute_check(platform, rule, context, max_attempts=1):
         check["status"] = "FAILED"
         check["message"] = f"sparql execution failed: {exc}"
         return check
-
     if result.get("truncated"):
         check["message"] += " (result truncated)"
 
