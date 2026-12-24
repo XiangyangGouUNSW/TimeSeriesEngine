@@ -115,6 +115,7 @@ public class SecurityConfig {
                                 "/api/timeseries/semantic/**",
                                 "/api/timeseries/window-config/**",
                                 "/api/timeseries/derived-series/**",
+                                "/api/timeseries/derived-series-templates/**",
                                 "/api/timeseries/projects/**",
                                 "/api/timeseries/cache/**")
                             .hasAuthority(PermissionCode.CONFIG_INFO.name())

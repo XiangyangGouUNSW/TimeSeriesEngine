@@ -45,6 +45,9 @@ public class DerivedSeriesConfigValidator {
                 throw new BusinessException("derivedSequenceId must not be empty");
             }
             String id = item.getDerivedSequenceId().trim();
+            if (id.startsWith("derived_tpl_")) {
+                throw new BusinessException(ApiResult.DATA_CONFLICT, "模板生成的派生序列请通过模板修改");
+            }
             if (!derivedIds.add(id)) {
                 throw new BusinessException(ApiResult.DATA_CONFLICT, "派生序列标识重复",
                         "duplicate derivedSequenceId: " + id);

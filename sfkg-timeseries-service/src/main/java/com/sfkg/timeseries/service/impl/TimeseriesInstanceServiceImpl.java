@@ -106,6 +106,9 @@ public class TimeseriesInstanceServiceImpl implements TimeseriesInstanceService 
         request.setDataType(EnumValues.dataType(request.getDataType()));
         request.setSeriesKind(EnumValues.seriesKind(request.getSeriesKind()));
         request.setAccessStatus(EnumValues.accessStatus(request.getAccessStatus()));
+        if (request.getSequenceId() != null && request.getSequenceId().trim().startsWith("derived_tpl_")) {
+            throw new BusinessException(ApiResult.DATA_CONFLICT, "测点 ID 使用了派生模板保留前缀");
+        }
         if (request.getSequenceId() != null && request.getSequenceId().isBlank()) {
             throw new BusinessException("sequenceId must not be blank");
         }

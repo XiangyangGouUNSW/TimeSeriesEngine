@@ -16,6 +16,7 @@ import java.util.*;
 import java.util.concurrent.*;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.context.event.ApplicationReadyEvent;
 import org.springframework.context.event.EventListener;
 import org.springframework.stereotype.Service;
@@ -30,6 +31,8 @@ class TemplateReconciler {
     private final TimeseriesAnomalyTaskService anomalies;
     private final GrpcClientProperties grpc;
     private final DeviceCascade cascade;
+    @Autowired
+    private DerivedTemplates derived;
     private final ScheduledExecutorService worker = Executors.newSingleThreadScheduledExecutor(
             r -> new Thread(r,"task-template-sync"));
     private final Map<String,Long> failures = new ConcurrentHashMap<>();
@@ -121,7 +124,24 @@ class TemplateReconciler {
         var pending = new ArrayList<Runnable>();
         for (String project : catalog.templateProjects()) {
             var index = index(project);
-            for (var t : catalog.rows(project,TEMPLATE)) {
+            var templates = catalog.rows(project,TEMPLATE);
+            if (templates.stream().anyMatch(DerivedTemplates::derived)) {
+                var changes = new ArrayList<Runnable>();
+                try {
+                    derived.plan(project,null,index,changes);
+                } catch (RuntimeException ex) {
+                    log.warn("Cannot resolve derived templates project={}",project,ex);
+                }
+                for (var change : changes) pending.add(() -> {
+                    try {
+                        synchronized (cascade) { change.run(); }
+                    } catch (RuntimeException ex) {
+                        log.warn("Derived template sync failed project={}",project,ex);
+                    }
+                });
+            }
+            for (var t : templates) {
+                if (DerivedTemplates.derived(t)) continue;
                 if (Thread.currentThread().isInterrupted()) return;
                 String id = text(t,"templateId");
                 var children = index.children.getOrDefault(id,Map.of());

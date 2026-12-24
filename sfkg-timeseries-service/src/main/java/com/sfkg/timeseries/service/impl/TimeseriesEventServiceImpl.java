@@ -252,6 +252,9 @@ public class TimeseriesEventServiceImpl implements TimeseriesEventService {
     private EventListVO toListVO(TimeseriesEvent entity) {
         EventListVO vo = new EventListVO();
         BeanUtils.copyProperties(entity, vo);
+        var window = evidenceWindow(entity);
+        vo.setWindowStartMs(window == null ? null : window.startMs());
+        vo.setWindowEndMs(window == null ? null : window.endMs());
         EntityEnumNormalizer.normalize(vo);
         return vo;
     }
@@ -285,6 +288,11 @@ public class TimeseriesEventServiceImpl implements TimeseriesEventService {
         context.put("triggerBasis", entity.getTriggerBasis() != null ? entity.getTriggerBasis()
                 : entity.getDiagnosisBasis() != null ? entity.getDiagnosisBasis()
                 : entity.getEventDescription() != null ? entity.getEventDescription() : entity.getEventName());
+        var window = evidenceWindow(entity);
+        if (window != null) {
+            context.put("windowStartMs", window.startMs());
+            context.put("windowEndMs", window.endMs());
+        }
         var ids = entity.getRelatedSequences();
         if (ids != null && !ids.isEmpty() && entity.getProjectId() != null && entity.getEventTime() != null) {
             var prior = memoryCache.listEvents(entity.getProjectId()).stream()
@@ -294,22 +302,27 @@ public class TimeseriesEventServiceImpl implements TimeseriesEventService {
                     .sorted(Comparator.comparing(TimeseriesEvent::getEventTime).reversed())
                     .map(this::toListVO).toList();
             context.put("relatedEvents", prior);
-            addEvidence(entity, context);
+            if (window != null) addCurveEvidence(entity, window, context);
         }
         return context;
     }
 
-    private void addEvidence(TimeseriesEvent event, Map<String, Object> context) {
+    private record EvidenceWindow(long startMs, long endMs) {}
+
+    private static EvidenceWindow evidenceWindow(TimeseriesEvent event) {
         Long start = event.getWindowStartMs();
         Long end = event.getWindowEndMs();
-        if (start == null && "CONSTRAINT_CHECK".equals(event.getEventSource())) {
+        if (start == null && event.getEventTime() != null
+                && "CONSTRAINT_CHECK".equalsIgnoreCase(event.getEventSource())) {
             start = ServiceTime.toEpochMillis(event.getEventTime());
             // Until recovery only the trigger sample has a confirmed timestamp.
             end = event.getRecoveredAt() == null ? start : ServiceTime.toEpochMillis(event.getRecoveredAt());
         }
-        if (start == null || end == null || end < start) return;
-        context.put("windowStartMs", start);
-        context.put("windowEndMs", end);
+        if (start == null || end == null || end < start) return null;
+        return new EvidenceWindow(start, end);
+    }
+
+    private void addCurveEvidence(TimeseriesEvent event, EvidenceWindow window, Map<String, Object> context) {
         if (event.getForecastTimesMs() != null) {
             context.put("curveEvidence", Map.of("source", "FORECAST", "timestampsMs",
                     event.getForecastTimesMs(), "values", event.getForecastValues()));
@@ -318,8 +331,8 @@ public class TimeseriesEventServiceImpl implements TimeseriesEventService {
         HistoryDataQueryRequest query = new HistoryDataQueryRequest();
         query.setProjectId(event.getProjectId());
         query.setSequenceIds(event.getRelatedSequences());
-        query.setStartTime(LocalDateTime.ofInstant(Instant.ofEpochMilli(start), ServiceTime.ZONE_ID));
-        query.setEndTime(LocalDateTime.ofInstant(Instant.ofEpochMilli(end), ServiceTime.ZONE_ID).plusNanos(1_000_000));
+        query.setStartTime(LocalDateTime.ofInstant(Instant.ofEpochMilli(window.startMs()), ServiceTime.ZONE_ID));
+        query.setEndTime(LocalDateTime.ofInstant(Instant.ofEpochMilli(window.endMs()), ServiceTime.ZONE_ID).plusNanos(1_000_000));
         try {
             List<TimeseriesDataPoint> points = dataService.queryHistoryData(query).getPoints();
             if (points != null) {

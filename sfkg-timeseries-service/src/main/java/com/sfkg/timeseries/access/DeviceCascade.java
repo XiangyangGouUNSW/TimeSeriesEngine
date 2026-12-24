@@ -93,6 +93,7 @@ class DeviceCascade {
         for (String task : impact.anomalyTaskIds())
             if (!anomaly.updateAnomalyTaskStatus(project, task, "DELETED").isSuccess())
                 throw new Failure(503, "Anomaly deletion failed");
+        DerivedTemplates.detachDevice(catalog,core,project,id);
         if (!core.deleteSequences(project, impact.sequenceIds()).isSuccess())
             throw new Failure(503, "Core deletion failed");
 

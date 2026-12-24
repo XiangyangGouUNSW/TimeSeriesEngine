@@ -108,6 +108,10 @@ class AccessCatalog implements com.sfkg.timeseries.client.TimeseriesCoreGrpcClie
         write(project,TEMPLATE,id,value);
     }
 
+    synchronized void storeBinding(String project,String id,ObjectNode value) {
+        write(project,DerivedTemplates.BINDING,id,value);
+    }
+
     private boolean hasTemplate(String project,String key) {
         return rows(project,TEMPLATE).stream().anyMatch(t -> key.equals(t.path("productKey").asText()));
     }
@@ -186,6 +190,8 @@ class AccessCatalog implements com.sfkg.timeseries.client.TimeseriesCoreGrpcClie
                         && prior.productKey().equals(d.productKey()),"Device identity is immutable");
             }
         } else if (value instanceof Table table && old != null) {
+            for (var t : DerivedTemplates.definitions(this,project,id))
+                conflict(!table.attributes().containsKey(t.path("key").asText()),"Derived attribute already exists");
             if (referenced(project,id) || hasTemplate(project,id)) decode(old,Table.class).attributes().forEach((k,a) -> {
                 var b = table.attributes().get(k);
                 conflict(b != null && Objects.equals(a.categoryId(),b.categoryId()) && a.dataType().equals(b.dataType())
