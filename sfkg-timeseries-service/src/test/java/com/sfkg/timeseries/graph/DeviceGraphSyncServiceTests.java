@@ -54,7 +54,7 @@ class DeviceGraphSyncServiceTests {
         service.bindInstance(instance, null);
         assertEquals("device-id", instance.getDeviceInstanceId());
         assertEquals("ts-id", instance.getTimeseriesNodeId());
-        verify(client).updateAttributes("g1", device, Map.of("temperature", ""));
+        verify(client, never()).updateAttributes(eq("g1"), eq(device), anyMap());
         verify(client).link("g1", List.of(GraphApiClient.relation("device-id", "ts-id", "has_timeseries")));
     }
 
@@ -123,7 +123,7 @@ class DeviceGraphSyncServiceTests {
         cache.putInstanceConfig(current);
         service.flushSamples();
         service.flushSamples();
-        verify(client).updateAttributes("g1", device, Map.of("temperature", "22.0"));
+        verify(client).updateAttributes("g1", device, Map.of("temperature", 22.0));
         verify(client, never()).findEntity("g1", "local-name");
     }
 
@@ -176,7 +176,7 @@ class DeviceGraphSyncServiceTests {
         service.recordPoint(point("p1", "s2", 200L, 5));
         verify(client, never()).updateAttributes(anyString(), any(), anyMap());
         service.flushSamples();
-        verify(client).updateAttributes("g1", device, Map.of("temperature", "22.0", "pressure", "5.0"));
+        verify(client).updateAttributes("g1", device, Map.of("temperature", 22.0, "pressure", 5.0));
         clearInvocations(client);
         service.recordPoint(point("p1", "s1", 150L, 88));
         service.flushSamples();
@@ -196,8 +196,8 @@ class DeviceGraphSyncServiceTests {
         service.flushSamples();
         ArgumentCaptor<Map<String,Object>> updates = ArgumentCaptor.forClass(Map.class);
         verify(client, times(3)).updateAttributes(eq("g1"), eq(device), updates.capture());
-        assertEquals("10.0", updates.getAllValues().get(0).get("temperature"));
-        assertEquals("20.0", updates.getAllValues().get(2).get("temperature"));
+        assertEquals(10.0, updates.getAllValues().get(0).get("temperature"));
+        assertEquals(20.0, updates.getAllValues().get(2).get("temperature"));
     }
 
     @Test
@@ -213,8 +213,24 @@ class DeviceGraphSyncServiceTests {
         service.recordPoint(value);
         service.recordPoint(point("p2", "same", 100L, 2));
         service.flushSamples();
-        verify(client).updateAttributes("g1", device, Map.of("temperature", Long.toString(Long.MAX_VALUE)));
-        verify(client).updateAttributes("g2", device, Map.of("pressure", "2.0"));
+        verify(client).updateAttributes("g1", device, Map.of("temperature", Long.MAX_VALUE));
+        verify(client).updateAttributes("g2", device, Map.of("pressure", 2.0));
+    }
+
+    @Test
+    void preservesBooleanAndNumericLookingString() {
+        cache.putInstanceConfig(instance("p1", "s1", "running"));
+        cache.putInstanceConfig(instance("p1", "s2", "mode"));
+        IngestPointDTO flag = point("p1", "s1", 100L, 0);
+        flag.setDoubleValue(null);
+        flag.setBoolValue(false);
+        IngestPointDTO mode = point("p1", "s2", 100L, 0);
+        mode.setDoubleValue(null);
+        mode.setStringValue("007");
+        service.recordPoint(flag);
+        service.recordPoint(mode);
+        service.flushSamples();
+        verify(client).updateAttributes("g1", device, Map.of("running", false, "mode", "007"));
     }
 
     @Test

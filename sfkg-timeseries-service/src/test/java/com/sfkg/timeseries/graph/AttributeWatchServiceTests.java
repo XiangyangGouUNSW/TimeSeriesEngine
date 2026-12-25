@@ -51,7 +51,7 @@ class AttributeWatchServiceTests {
             var graph = mock(GraphApiClient.class);
             when(graph.findEntity("g","Pump")).thenReturn(Optional.of(device));
             doThrow(new IllegalStateException("offline")).doNothing().when(graph)
-                    .updateAttributes("g", device, Map.of("pressure", "1.5"));
+                    .updateAttributes("g", device, Map.of("pressure", 1.5));
             var props = new GraphApiProperties();
             props.setEnabled(true);
             var cache = mock(TimeseriesMemoryCache.class);

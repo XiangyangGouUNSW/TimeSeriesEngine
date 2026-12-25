@@ -152,10 +152,6 @@ public class DeviceGraphSyncService {
             if (metadataChanged) {
                 client.updateAttributes(instance.getGraphId(), sequence, metadata);
             }
-            // Do not reset an already populated device attribute when editing an instance.
-            if (!device.attributes().containsKey(instance.getAttributeName())) {
-                client.updateAttributes(instance.getGraphId(), device, Map.of(instance.getAttributeName(), ""));
-            }
             client.link(instance.getGraphId(), List.of(GraphApiClient.relation(
                     device.id(), sequence.id(), properties.getDeviceRelation())));
             instance.setGraphDeviceId(device.id());
@@ -261,7 +257,8 @@ public class DeviceGraphSyncService {
                 synchronized (lock(group.getKey().graphId(), group.getKey().deviceName())) {
                     device = requireDevice(group.getKey().graphId(), group.getKey().deviceName());
                     Map<String, Object> patch = new LinkedHashMap<>();
-                    written.forEach((name, sample) -> patch.put(name, sample.value().toString()));
+                    // GBuilder infers the RDF literal type from the JSON value.
+                    written.forEach((name, sample) -> patch.put(name, sample.value()));
                     client.updateAttributes(group.getKey().graphId(), device, patch);
                     group.getValue().forEach(sample -> samples.get(new SequenceKey(sample.projectId(), sample.sequenceId())).complete(sample));
                 }
