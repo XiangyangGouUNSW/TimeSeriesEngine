@@ -19,6 +19,7 @@ import sys
 import threading
 import time
 from bisect import bisect_right
+from copy import copy
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Callable
@@ -46,7 +47,7 @@ from catboost_forecaster import (
 )
 from core_client import CoreDataClient, coarsest_interval_ms, exclusive_history_end
 from data_types import AlignedWindow, HistoricalDataChunk, SequenceDataScale
-from grpc_client import CoreDataUnavailable
+from grpc_client import CoreConstraintsNotEvaluated, CoreDataUnavailable
 from dlinear_forecaster import DLinearForecaster
 from execution import RunCancelled, check_active, is_manual, publish
 from historical_matcher import HistoricalEvent, HistoricalEventMatcher
@@ -527,6 +528,7 @@ class AnalysisEngine:
             params["pairs"] = self._extract_coupled_pairs(task, ids)
         elif method == "TREND_SHIFT":
             params["targets"] = self._trend_targets(task, ids)
+            params["minimum_points"] = max(2, self._anomaly_min_points(task, method))
         elif method == "CAUSAL_PATTERN":
             target, sources = self._extract_roles(task, ids)
             params["target"] = target
@@ -787,10 +789,17 @@ class AnalysisEngine:
                                 run_methods.append(m)
                             continue
                         need = self._anomaly_min_points(task, m)
-                        if all(counts[sid] >= need for sid in all_ids):
+                        if m == "TREND_SHIFT":
+                            # 趋势基线相互独立，具体到每个目标的门槛在取到历史后再查。
+                            targets = [all_ids[i] for i in self._trend_targets(task, all_ids)]
+                            enough = any(counts[sid] >= need for sid in targets)
+                        else:
+                            targets = all_ids
+                            enough = all(counts[sid] >= need for sid in targets)
+                        if enough:
                             run_methods.append(m)
                         else:
-                            missing = [f"{sid}={counts[sid]}" for sid in all_ids
+                            missing = [f"{sid}={counts[sid]}" for sid in targets
                                        if counts[sid] < need]
                             deferred.append(f"{m}（{'，'.join(missing)} 需要 {need}）")
                 else:
@@ -896,10 +905,18 @@ class AnalysisEngine:
             raise
         except Exception as e:
             logger.info(f"[engine] 异常链路异常：{e}")
+            # 这里只补发既有事件，不提交评分进度。deliver 统一限制每轮发送次数和总量。
+            try:
+                write_note = deliver()
+            except RunCancelled:
+                raise
+            except Exception:
+                logger.exception("[engine] 任务 %s 待发事件补发失败", key)
+                write_note = "；待发事件补发失败"
             return pb.AnomalyResult(
                 task_id=task.task_id, run_id=f"run-{now}",
                 generated_at_ms=now, status=pb.ANALYSIS_STATUS_FAILED,
-                message=f"异常检测失败：{e}", findings=[], model_version="")
+                message=f"异常检测失败：{e}{write_note}", findings=[], model_version="")
 
     def needs_training(self, task: pb.AnomalyTaskConfig | pb.ForecastTaskConfig,
                        kind: TaskKind, config_version: int = 0) -> bool:
@@ -913,9 +930,14 @@ class AnalysisEngine:
         if kind == TaskKind.FORECAST:
             return not self.store.is_ready(
                 self._forecast_key(task, config_version, kv))
-        return any(not self.store.is_ready(
-            self._anomaly_key(task, m, config_version, kv))
-            for m in self._model_methods(task))
+        for method in self._model_methods(task):
+            key = self._anomaly_key(task, method, config_version, kv)
+            if not self.store.is_ready(key):
+                return True
+            # 趋势基线只驻留内存。部分目标训练完成时，其余目标仍需等待训练。
+            if method == "TREND_SHIFT" and not getattr(self.store.get(key), "fitted", False):
+                return True
+        return False
 
     def _model_methods(self, task: pb.AnomalyTaskConfig) -> list[str]:
         """训练队列和执行使用同一方法列表。全部为协变量时不启动趋势检测。"""
@@ -1011,6 +1033,9 @@ class AnalysisEngine:
         coupled_pairs = self._extract_coupled_pairs(task, seq_ids)
 
         # ② 方法 → 模型：缓存命中直接复用；未命中才建模型待训
+        ws = task.context_length if task.context_length > 0 else self._window_size
+        standalone = report is None
+        report = report or _DetectionRound(ws)
         kv = self._knowledge_version(task)
         ready: dict[str, object] = {}
         to_train: list[str] = []
@@ -1019,6 +1044,16 @@ class AnalysisEngine:
             model = self.store.get(key)
             if model is not None:
                 ready[method] = model
+                if method == "TREND_SHIFT" and not model.fitted:
+                    # 只缺部分基线时，先查概览。测点仍不足时不反复拉取整段历史。
+                    if training_matrix is None and not task.HasField("history_range"):
+                        waiting = [seq_ids[b.target_index] for b in model.models if not b.fitted]
+                        need = max(2, self._anomaly_min_points(task, method))
+                        scales = self.core.get_sequence_data_scale(waiting, project_id=task.project_id)
+                        if not any(s.point_count >= need for s in scales if s.sequence_id in waiting):
+                            report.pending.append(f"TREND_SHIFT（{'，'.join(waiting)} 需要 {need} 点）")
+                            continue
+                    to_train.append(method)
                 continue
             # 仅模式偏离模型的首次训练使用 Core 相关性先验，纯推理无需重复查询。
             corr_prior = None
@@ -1065,12 +1100,19 @@ class AnalysisEngine:
 
         # ③ 拉数据：训练用历史矩阵；检测用实时窗口对齐矩阵（统一 [时间×序列]）。
         #    训练点不足会推迟相应方法，Core 查询错误则交给 run_anomaly 处理。
-        ws = task.context_length if task.context_length > 0 else self._window_size
-        standalone = report is None
-        report = report or _DetectionRound(ws)
         if to_train:
             if training_matrix is None:
-                training_matrix = self._get_history_matrix(task.project_id, seq_ids)
+                training_matrix = self._get_history_matrix(
+                    task.project_id, seq_ids, task.history_range if task.HasField("history_range") else None)
+            if "TREND_SHIFT" in to_train:
+                to_train.remove("TREND_SHIFT")
+                trend = ready["TREND_SHIFT"]
+                trained = self._fit_trend_targets(trend, training_matrix, task, report)
+                if trained is None:
+                    ready.pop("TREND_SHIFT")
+                elif trained is not trend:
+                    ready["TREND_SHIFT"] = trained
+                    self.store.save(self._anomaly_key(task, "TREND_SHIFT", config_version, kv), trained)
             # 概览点数在截断、分桶后可能减少。逐方法复查，保留其它可用模型。
             for method in to_train:
                 try:
@@ -1080,13 +1122,17 @@ class AnalysisEngine:
                     report.pending.append(f"{method}（{e}）")
                     ready.pop(method)
             if not ready:
+                if report.failures:
+                    raise RuntimeError("；".join(report.failures + report.pending))
                 raise _DataNotReady("；".join(report.pending))
             if any(method in ready for method in to_train):
                 history = self._model_input(training_matrix, seq_ids, len(training_matrix))
         window = self.core.get_aligned_real_time_window(seq_ids,
                                                         project_id=task.project_id)
-        times = window.timestamps_ms
-        if not times or len(times) != len(window.values) or window.sequence_ids != seq_ids:
+        full = window._with_prefix if "TREND_SHIFT" in ready else None
+        full = full or window
+        times = full.timestamps_ms
+        if not times or len(times) != len(full.values) or full.sequence_ids != seq_ids:
             raise _DataNotReady("实时窗口为空或与请求的时间、序列不匹配")
         intervals = sorted(b - a for a, b in zip(times, times[1:]))
         if intervals and intervals[0] <= 0:
@@ -1096,12 +1142,34 @@ class AnalysisEngine:
 
         # ④ 逐模型训练/检测：单模型异常不影响其他模型
         completed = 0
+        detectors = []
         for method, model in ready.items():
-            check_active()
             key = self._anomaly_key(task, method, config_version, kv)
+            if method == "TREND_SHIFT":
+                for branch in getattr(model, "models", [model]):
+                    if branch.fitted:
+                        col = branch.target_index
+                        detectors.append((method, f"{key}#{col}", branch, col))
+            else:
+                detectors.append((method, key, model, None))
+        trend_start = None
+        trend_hits = []
+        for method, key, model, col in detectors:
+            check_active()
             previous = self._anomaly_watermarks.get(key)
             incremental = hasattr(type(model), "score_bounds")
             method_step = step_ms
+            current = window
+            if col is not None:
+                if trend_start is None:
+                    trend_start = len(findings)
+                current = full._trend_column(col, ws, previous.latest if previous else None)
+            times = current.timestamps_ms
+            if not times:
+                report.pending.append(f"{method}（无有效实时数据：{'，'.join(current.sequence_ids)}）")
+                if col is not None:
+                    report.max_advance = 1
+                continue
             if previous:
                 advance = times[-1] - previous.latest
                 if advance < task.slide_step_ms or (incremental and advance <= 0):
@@ -1123,7 +1191,7 @@ class AnalysisEngine:
                 if method in to_train:
                     self.store.save(key, model)
                 detected, progress = self._detect_window(
-                    model, method, window, ws, previous if incremental else None, report, method_step)
+                    model, method, current, ws, previous if incremental else None, report, method_step)
                 if detected is None:  # 断档后的连续新段尚短，保留有效历史等待后续数据
                     report.progress[key] = progress
                     continue
@@ -1139,14 +1207,25 @@ class AnalysisEngine:
                 # 成功的方法先暂存进度，生成待发事件后一起提交，避免中途取消造成漏报。
                 report.progress[key] = progress
                 completed += 1
-                findings.extend(detected)
+                if col is not None:
+                    # 单列模型的局部列号为 0，恢复为原始任务中的测点位置。
+                    for hit in detected:
+                        hit["related_indices"] = (col,)
+                    trend_hits.extend(detected)
+                else:
+                    findings.extend(detected)
             except RunCancelled:
                 raise
             except _DataNotReady as e:
+                if col is not None:
+                    # 已有基线的目标迟到时，下一采样周期复查，不能等整个窗口。
+                    report.max_advance = 1
                 report.pending.append(f"{method}（{e}）")
             except Exception as e:
                 logger.exception("[engine] 模型 %s 检测异常", method)
                 report.failures.append(f"{method}（{type(e).__name__}）")
+        if trend_hits:
+            findings[trend_start:trend_start] = sorted(trend_hits, key=lambda f: f["time"])
         if not completed:
             if report.progress:
                 # 本轮只有等待补齐的历史片段，无已评分点和新事件。
@@ -1160,6 +1239,41 @@ class AnalysisEngine:
             publish(lambda: self._commit_progress(report))
         return findings, min((p.step_ms for p in report.progress.values() if p.step_ms),
                              default=step_ms)
+
+    def _fit_trend_targets(self, model, matrix, task, report):
+        """按测点检查实测数量并建立基线。其它目标晚到时保留已训练的基线。"""
+        need = max(2, self._anomaly_min_points(task, "TREND_SHIFT"))
+        branches = list(getattr(model, "models", [model]))
+        changed = False
+        for i, branch in enumerate(branches):
+            if branch.fitted:
+                continue
+            check_active()
+            col = branch.target_index
+            sid = task.sequence_ids[col]
+            values = matrix[:, col:col + 1]
+            valid = np.flatnonzero(np.isfinite(values[:, 0]))
+            if len(valid) < need:
+                report.pending.append(f"TREND_SHIFT（{sid}={len(valid)}，需要 {need}）")
+                continue
+            # 趋势模型只存标量参数。在副本上训练，失败或取消均不改变已发布的基线。
+            candidate = copy(branch)
+            try:
+                candidate.fit(self._clean_matrix(values[valid[0]:valid[-1] + 1]))
+                branches[i] = candidate
+                changed = True
+            except RunCancelled:
+                raise
+            except Exception as e:
+                logger.exception("[engine] 趋势测点 %s 训练异常", sid)
+                report.failures.append(f"TREND_SHIFT（{sid}，{type(e).__name__}）")
+        if not changed:
+            return model if any(b.fitted for b in branches) else None
+        if len(branches) == 1:
+            return branches[0]
+        trained = copy(model)
+        trained.models = branches
+        return trained
 
     def _commit_progress(self, report: _DetectionRound) -> None:
         with self._anomaly_due_lock:
@@ -1179,6 +1293,13 @@ class AnalysisEngine:
         times, rows = window.timestamps_ms, window.values
         if previous:
             new = bisect_right(times, previous.latest)
+            # Core 对齐后按最新观测平移整条时间轴。重叠桶可能略晚于上轮末点，
+            # 仅在后面还有完整新桶时按最近采样周期识别重叠，保留真实末点。
+            period = min(previous.step_ms or step, step)
+            if (new + 1 < len(times) and (not new or times[new - 1] != previous.latest)
+                    and 2 * (times[new] - previous.latest) < period
+                    and times[new + 1] - times[new] == step):
+                new += 1
             times = previous.times + times[new:]
             rows = previous.rows + rows[new:]
         else:
@@ -1564,6 +1685,8 @@ class AnalysisEngine:
             satisfied, violations = self.core.check_constraints(
                 list(ctx.constraint_ids), window_data=self._build_window(target, timestamps, preds),
                 project_id=task.project_id, rule_set_instances=refs)
+        except CoreConstraintsNotEvaluated as exc:
+            return [], f"{exc}，风险未核查"
         except Exception as exc:
             logger.warning("[engine] 任务 %s 预测约束检查失败：%s", task.task_id, exc)
             return [], "约束检查失败，风险未核查"

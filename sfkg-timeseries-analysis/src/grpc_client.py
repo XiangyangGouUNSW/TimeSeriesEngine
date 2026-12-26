@@ -43,6 +43,10 @@ class CoreDataUnavailable(CoreDataException):
     """
 
 
+class CoreConstraintsNotEvaluated(CoreDataException):
+    """Core 成功响应，但未实际执行约束判定。"""
+
+
 class GrpcCoreDataClient(CoreDataClient):
     def __init__(self, address: str = "localhost", port: int = 50051,
                  timeout_seconds: float = 1.0):
@@ -219,6 +223,7 @@ class GrpcCoreDataClient(CoreDataClient):
         """
         timestamps: list[int] = []
         rows: list[list[float]] = []
+        common_start = None
         bounds = {s.sequence_id: (s.start_time_ms, s.end_time_ms) for s in scales
                   if s.point_count and s.start_time_ms is not None and s.end_time_ms is not None}
         if not bounds:
@@ -241,23 +246,30 @@ class GrpcCoreDataClient(CoreDataClient):
                     row.append(getattr(v, kind))
                 else:
                     row.append(float("nan"))   # string / 缺失值
-            # PREVIOUS 不会向首个真值之前外推。保留公共起点以后的窗口，
-            # 避免新设备注册前的空桶进入模型，被错误补成零。
-            if not rows and not all(math.isfinite(v) for v in row):
-                continue
+            if common_start is None:
+                if all(math.isfinite(v) for v in row):
+                    common_start = len(rows)
+                elif not rows and not any(math.isfinite(v) for v in row):
+                    continue
             timestamps.append(sample.time)
             rows.append(row)
         # Core 的分桶起点跟随整个项目的热窗口移动。仅在末桶确实包含
         # 本任务末次观测时，用该时刻定位时间轴，避免其他设备更新触发重复评分。
+        full = AlignedWindow(timestamps, sequence_ids, rows)
         if timestamps and timestamps[-1] <= last < timestamps[-1] + bucket_ms:
-            offset = last - timestamps[-1]
+            left = timestamps[-1]
+            # 独立趋势仅用落在末桶内的本列真实时间。停更列仍保留尾部缺值。
+            full._column_ends = {sid: end for sid, (_, end) in bounds.items() if left <= end < last}
+            offset = last - left
             if offset:
-                timestamps = [t + offset for t in timestamps]
-        return AlignedWindow(
-            timestamps_ms=timestamps,
-            sequence_ids=sequence_ids,
-            values=rows,
-        )
+                full.timestamps_ms = [t + offset for t in timestamps]
+        if common_start == 0 or not rows:
+            return full
+        # 保持原有公共起点；前面仅部分列就绪的观测留给独立趋势检测。
+        start = len(rows) if common_start is None else common_start
+        common = AlignedWindow(full.timestamps_ms[start:], sequence_ids, rows[start:])
+        common._with_prefix = full
+        return common
 
     def check_constraints(
         self, constraint_ids: list[str] | None,
@@ -270,6 +282,7 @@ class GrpcCoreDataClient(CoreDataClient):
         window_data: 把预测值包成 WindowData 原始点（P 端 _build_window 生成），
         C 检查这些未来值是否会违反约束；用原始点而非 AlignedWindowData 是因为
         C 的窗口聚合规则需要原始窗口统计量。返回 (satisfied, violations)。
+        评估次数为零时抛出 CoreConstraintsNotEvaluated，避免把未核查当作满足约束。
         实时约束检查已迁 C（C 自执行、违规 C 直接写 S），不再有 window_query 分支。
         """
         request = pb.CheckConstraintsRequest(
@@ -277,6 +290,11 @@ class GrpcCoreDataClient(CoreDataClient):
             project_id=project_id,
             rule_set_instances=list(rule_set_instances or []))
         resp = self._call(self._stub.checkConstraints, request)
+        if resp.evaluated_count == 0:
+            # 例如预测点数不足以计算变化率时，Core 仍可返回 satisfied=True。
+            if not resp.satisfied or resp.violations:
+                raise CoreConstraintsNotEvaluated("约束检查结果不一致")
+            raise CoreConstraintsNotEvaluated("无可评估样本")
         return resp.satisfied, list(resp.violations)
 
     def get_correlation_vector(

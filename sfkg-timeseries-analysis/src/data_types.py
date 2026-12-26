@@ -6,7 +6,9 @@ C 端 proto 就绪后，这些 dataclass 会和 proto message 互相转换；
 
 from __future__ import annotations
 
+from bisect import bisect_right
 from dataclasses import dataclass, field
+from math import isfinite
 
 # C 端原始取值类型：int/bool/float/string；缺失统一用 NaN（float）。喂模型前才转 float32。
 RawValue = float | int | bool | str
@@ -40,6 +42,22 @@ class AlignedWindow:
     timestamps_ms: list[int]
     sequence_ids: list[str]             # 列顺序
     values: list[list[float]]           # 每行是 [列1, 列2, ...]
+    # 多变量模型从各列同时就绪处起算，独立趋势还可使用更早的单列观测。
+    _with_prefix: AlignedWindow | None = field(default=None, init=False, repr=False, compare=False)
+    _column_ends: dict[str, int] = field(default_factory=dict, init=False, repr=False, compare=False)
+
+    def _trend_column(self, index: int, size: int, latest: int | None) -> AlignedWindow:
+        """只取独立趋势所需的单列数据，同桶其它列的更新不改变本列的末点时间。"""
+        sid = self.sequence_ids[index]
+        times = self.timestamps_ms
+        offset = self._column_ends.get(sid, times[-1]) - times[-1]
+        # 增量时历史已在进度中，保留交界附近的桶供重叠判断。
+        start = len(times) - size if latest is None else bisect_right(times, latest - offset) - 2
+        start = max(0, start)
+        while start < len(times) and not isfinite(self.values[start][index]):
+            start += 1
+        return AlignedWindow([t + offset for t in times[start:]], [sid],
+                             [[row[index]] for row in self.values[start:]])
 
 
 @dataclass
