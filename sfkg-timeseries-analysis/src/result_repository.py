@@ -42,6 +42,11 @@ class ResultRepository:
             q = self._results.get(self._key(project_id, task_id))
             return q[-1] if q else None
 
+    def clear(self, project_id: str, task_id: str) -> None:
+        """只清除该项目内该任务的分析端轮询结果。"""
+        with self._lock:
+            self._results.pop(self._key(project_id, task_id), None)
+
     def history(self, project_id: str, task_id: str,
                 limit: int | None = None) -> list:
         """结果列表（旧→新）；limit 限最近 N 条。"""

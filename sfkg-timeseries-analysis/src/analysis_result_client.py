@@ -13,6 +13,8 @@ from pathlib import Path
 
 import grpc
 
+from execution import check_active
+
 # 让生成的 stub 可以直接 import
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "generated"))
 import timeseries_analysis_pb2 as pb
@@ -68,6 +70,7 @@ class AnalysisResultClient:
         # False，由上层计数可观测，不再单次失败就静默丢失事件。
         backoffs = (1.0, 2.0, 3.0)
         for attempt in range(1, 5):
+            check_active()
             try:
                 self._stub.ReceiveAnomalyResult(msg, timeout=self._timeout)
                 return True

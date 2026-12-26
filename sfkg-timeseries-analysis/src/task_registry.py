@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import enum
 import threading
+from copy import deepcopy
 from typing import Any
 
 from project import scoped_key
@@ -50,6 +51,24 @@ class TaskRecord:
         self.status = status
         self.config_version = config_version
         self.error_count = 0
+        # 与业务版本分开，区分同版本重建、停用再启用等情形。
+        self.generation = object()
+
+    def same_analysis(self, task, kind: TaskKind, version: int) -> bool:
+        """同版改名、调周期、补充确认事件不打断运行，不清空进度和待发事件。"""
+        if self.config_version != version or self.kind != kind:
+            return False
+        if self.task == task:
+            return True
+        if not hasattr(task, "semantic_context"):
+            return False
+        previous = deepcopy(self.task)
+        previous.task_name = task.task_name
+        previous.run_interval_seconds = task.run_interval_seconds
+        if task.HasField("semantic_context"):
+            previous.semantic_context.confirmed_historical_event_ids[:] = (
+                task.semantic_context.confirmed_historical_event_ids)
+        return previous == task
 
 
 class TaskRegistry:
@@ -58,6 +77,10 @@ class TaskRegistry:
     def __init__(self):
         self._tasks: dict[str, TaskRecord] = {}
         self._lock = threading.RLock()
+
+    def locked(self):
+        """串行化任务变更与当前轮次结果提交。"""
+        return self._lock
 
     @staticmethod
     def _key(project_id: str, task_id: str) -> str:
@@ -70,15 +93,17 @@ class TaskRegistry:
         with self._lock:
             key = self._key(project_id, task.task_id)
             rec = self._tasks.get(key)
-            if rec is None:
-                rec = TaskRecord(project_id=project_id, task_id=task.task_id,
-                                 kind=kind, task=task,
+            if rec is not None and rec.same_analysis(task, kind, config_version):
+                rec.task = deepcopy(task)
+                return rec
+            # 旧线程继续持有原配置快照，不能读到新版本的字段。
+            updated = TaskRecord(project_id, task.task_id, kind, deepcopy(task),
                                  config_version=config_version)
-                self._tasks[key] = rec
-            else:
-                rec.task = task      # 更新配置，不改变启停状态
-                rec.config_version = config_version
-            return rec
+            if rec is not None:
+                updated.status = rec.status
+                updated.error_count = rec.error_count
+            self._tasks[key] = updated
+            return updated
 
     def set_status(self, project_id: str, task_id: str, status: TaskStatus) -> bool:
         """改状态；DELETED 后移除。任务不存在返回 False。"""
@@ -89,8 +114,9 @@ class TaskRegistry:
                 return False
             if status == TaskStatus.DELETED:
                 del self._tasks[key]
-            else:
+            elif rec.status != status:
                 rec.status = status
+                rec.generation = object()
             return True
 
     def enabled_tasks(self) -> list[TaskRecord]:

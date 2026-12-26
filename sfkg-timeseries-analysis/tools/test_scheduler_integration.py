@@ -159,7 +159,8 @@ def main() -> None:
         assert ok, "异常任务应在调度周期内出结果"
         a_res = repository.latest("default", "task-sched-anomaly-001")
         assert a_res.status == pb.ANALYSIS_STATUS_SUCCESS
-        assert engine.store.get("default::task-sched-anomaly-001:CAUSAL_PATTERN@v0") is not None, \
+        key = engine._anomaly_key(_anomaly_task("task-sched-anomaly-001"), "CAUSAL_PATTERN", 0)
+        assert engine.store.get(key) is not None, \
             "GCAD 模型应已首训并存 store（key 带版本 @v0）"
         print(f"[3] 异常任务出结果 ✓ status=SUCCESS，"
               f"findings={len(a_res.findings)} 条，GCAD 已入 store")
@@ -171,7 +172,8 @@ def main() -> None:
         f_res = repository.latest("default", "task-sched-forecast-001")
         assert f_res.status == pb.ANALYSIS_STATUS_SUCCESS
         assert len(f_res.values) == 24, "预测 24 步"
-        assert engine.store.get("default::task-sched-forecast-001@v0") is not None, \
+        key = engine._forecast_key(_forecast_task("task-sched-forecast-001"), 0)
+        assert engine.store.get(key) is not None, \
             "预测模型应已存 store（key 带版本 @v0）"
         print(f"[4] 预测任务首训出结果 ✓ 模型已就绪")
 

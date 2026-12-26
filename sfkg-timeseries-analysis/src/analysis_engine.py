@@ -5,12 +5,14 @@
 预测链路：数据推断路由目标类型（连续→DLinear 或 PatchTST / 因变量离散→CatBoost /
 自变量离散→保持当前值），实时窗口预测未来。有约束时包成 WindowData 调 C
 checkConstraints，违规写 S 预警。
-模型复用 ModelStore（内存+磁盘，config_version 进 key 失效重训，loader 按
+模型复用 ModelStore（内存+磁盘，按任务版本和训练配置摘要失效重训，loader 按
 model_type 分发）。训练只走历史，推理只走实时窗口（对齐归属 C）。
 """
 
 from __future__ import annotations
 
+import hashlib
+import json
 import logging
 import re
 import sys
@@ -30,6 +32,7 @@ import timeseries_core_pb2 as cpb           # P↔C 的消息（AlignedWindowDat
 import torch
 
 from analysis_result_client import AnalysisResultClient
+from anomaly_delivery import AnomalyDelivery
 from anomaly_models import (
     GcadAnomalyModel,
     KNOWN_METHODS,
@@ -43,13 +46,14 @@ from catboost_forecaster import (
 )
 from core_client import CoreDataClient, exclusive_history_end
 from data_types import AlignedWindow, HistoricalDataChunk, SequenceDataScale
-from grpc_client import CoreDataException, CoreDataUnavailable
+from grpc_client import CoreDataUnavailable
 from dlinear_forecaster import DLinearForecaster
+from execution import RunCancelled, check_active, is_manual, publish
 from historical_matcher import HistoricalEvent, HistoricalEventMatcher
 from patchtst_forecaster import PatchTSTForecaster
 from project import scoped_key
 from task_registry import TaskKind
-from training_loop import ModelStore
+from training_loop import ModelStore, model_scope
 
 logger = logging.getLogger(__name__)
 
@@ -67,6 +71,9 @@ _MUTUAL_KEYWORDS = ("MUTUAL", "COUPLING", "BIDIRECTIONAL", "COUPLED")
 
 # int64 上限（预测未来时间戳溢出检查用）
 _INT64_MAX = 2 ** 63 - 1
+
+# 时间网格、缺失值处理或列类型推断改变时递增，以免复用旧口径训练的模型。
+_PREPROCESS_VERSION = 1
 
 
 def _is_missing(v: Any) -> bool:
@@ -114,6 +121,8 @@ class _Progress:
     step_ms: int
     times: list[int]
     rows: list[list[float]]
+    # 历史匹配允许原窗口重查新确认的事件，只保留上次窗口的匹配标识。
+    matches: set[tuple[str, int, int, int]] = field(default_factory=set)
 
 
 @dataclass
@@ -121,6 +130,7 @@ class _DetectionRound:
     max_advance: int
     pending: list[str] = field(default_factory=list)
     failures: list[str] = field(default_factory=list)
+    progress: dict[str, _Progress] = field(default_factory=dict)
 
 
 class _SlideNotAdvanced(Exception):
@@ -146,12 +156,15 @@ class AnalysisEngine:
         self.cfg = config
         self.store = model_store or ModelStore()   # 模型复用缓存（内存+磁盘）
         self._historical_event_provider = historical_event_provider  # 确认历史事件源（框架预留）
-        # 事件写入累计计数（峰值保护可观测）：异常/预测预警各分成功/失败 + 截断数。
-        # 失败语义不做重试，报数代替重试——S 高峰被打爆时能从计数看到丢了多少。
+        # 单轮限流和队列溢出分别统计；超限暂存，队列满才丢弃。
         self._event_stats: dict[str, int] = {
             "anomaly_ok": 0, "anomaly_fail": 0, "anomaly_cap": 0,
+            "anomaly_dropped": 0, "anomaly_discarded": 0,
             "forecast_ok": 0, "forecast_fail": 0,
         }
+        self._delivery = AnomalyDelivery(
+            _coerce_int(config.get("anomaly", {}).get("max_pending_events_per_task"), 1000),
+            self._event_stats)
         # 各方法独立记录进度。模型版本变化后不能复用旧模型的上下文。
         self._anomaly_watermarks: dict[str, _Progress] = {}
         # 预测任务动态运行间隔（负责人 08-13 定）：{scoped_key: 下次预测到期 epoch ms}。
@@ -203,7 +216,8 @@ class AnalysisEngine:
             scales = {s.sequence_id: s
                       for s in self.core.get_sequence_data_scale(
                           all_ids, project_id=task.project_id)}
-            need = self._min_train_points(task)
+            # 概览还没有列类型。先按任务门槛筛选，分桶后再检查模型实际需要的样本。
+            need = task.minimum_points if task.minimum_points > 0 else self._min_train_points(task)
             counts = {sid: scales.get(sid).point_count if sid in scales else 0
                       for sid in all_ids}
             if any(counts[sid] < need for sid in all_ids):
@@ -246,6 +260,7 @@ class AnalysisEngine:
             horizon = task.forecast_horizon_steps or _coerce_int(
                 self.cfg.get("inference", {}).get("horizon_steps"), 72)
             _t = time.perf_counter()
+            check_active()
             pred_map = model.forecast(matrix, steps=horizon)
             pred_ms = (time.perf_counter() - _t) * 1e3
             preds = pred_map[target]
@@ -258,9 +273,7 @@ class AnalysisEngine:
             if out_ts and out_ts[-1] >= _INT64_MAX:
                 return self._forecast_result(
                     task, pb.ANALYSIS_STATUS_FAILED, "未来时间戳超出 int64 范围")
-            # 预测成功 → 按「horizon × interval_percent ÷ 频率」排下一次预测的到期时间
-            # （动态间隔，只对成功预测轮生效；数据不足/失败轮不设，保持默认周期）
-            self._record_forecast_due(task.project_id, task.task_id, now, horizon, step_ms)
+            check_active()
             logger.info(f"[engine] ③预测 {target} 未来 {horizon} 步，前 3 个值 {[round(v,2) for v in preds[:3]]}")
 
             # ④ 预测已完成。没有规则或 Core 核查失败时，仍返回曲线并标明风险未核查。
@@ -270,6 +283,10 @@ class AnalysisEngine:
             # ⑤ 每轮仍只上报一条预警，逐条违规证据保留在查询结果中。
             if violations and not self._send_forecast_warning(task, target, out_ts, preds, violations):
                 check_note += "；写 S 预警失败"
+
+            if not is_manual():
+                publish(lambda: self._record_forecast_due(
+                    task.project_id, task.task_id, now, horizon, step_ms))
 
             round_ms = (time.perf_counter() - t0) * 1e3
             logger.info("[engine] 预测任务 %s 完成：总 %.1fms（训练 %.1fms / 取窗口 "
@@ -281,6 +298,8 @@ class AnalysisEngine:
                                          violations=violations,
                                          model_version=getattr(model, "model_type",
                                                                "patchtst-shell-v1"))
+        except RunCancelled:
+            raise
         except _DataNotReady as e:
             return self._forecast_result(task, pb.ANALYSIS_STATUS_DATA_NOT_READY, str(e))
         except UnsupportedTargetError as e:
@@ -429,13 +448,20 @@ class AnalysisEngine:
 
         self.store.set_loader(loader)
 
-    def _min_train_points(self, task: pb.ForecastTaskConfig) -> int:
-        """训练最少点数 = context + prediction（用配置），任务给了 minimum_points 优先。"""
-        if task.minimum_points and task.minimum_points > 0:
-            return task.minimum_points
+    def _min_train_points(self, task: pb.ForecastTaskConfig,
+                          column_kinds: dict[str, str] | None = None) -> int:
+        """任务可提高训练门槛。只有不使用连续预测器的离散任务可降低窗口要求。"""
         f = self.cfg.get("forecast_model", {})
-        return (_coerce_int(f.get("context_length"), 96)
-                + _coerce_int(f.get("prediction_length"), 72))
+        window = (_coerce_int(f.get("context_length"), 96)
+                  + _coerce_int(f.get("prediction_length"), 72))
+        if task.minimum_points <= 0:
+            return window
+        if column_kinds and column_kinds.get(task.target_sequence_ids[0]) == "discrete":
+            if not task.feature_sequence_ids:
+                return max(task.minimum_points, 1)
+            if "continuous" not in column_kinds.values():
+                return max(task.minimum_points, 2)
+        return max(task.minimum_points, window)
 
     def _context_length(self, task: pb.ForecastTaskConfig) -> int:
         # ForecastTaskConfig 无 context_length（那是 AnomalyTaskConfig 的），用 getattr 兜底
@@ -444,21 +470,70 @@ class AnalysisEngine:
             return ctx
         return _coerce_int(self.cfg.get("forecast_model", {}).get("context_length"), 96)
 
+    def _model_key(self, task, name: str, ver: int, knowledge_version: str,
+                   **settings) -> str:
+        """只对训练输入和配置取摘要，保留原 @v 版本尾缀供清理和回滚使用。"""
+        settings.update(
+            preprocessing=_PREPROCESS_VERSION,
+            max_train_points=_coerce_int(self.cfg.get("training", {}).get("max_train_points"), 0),
+            knowledge_version=knowledge_version,
+            data_types={s.sequence_id: s.data_type for s in task.semantic_context.sequences
+                        if s.data_type},
+        )
+        data = json.dumps(settings, sort_keys=True, separators=(",", ":"))
+        digest = hashlib.sha256(data.encode()).hexdigest()[:16]
+        scope = model_scope(task.project_id, task.task_id)
+        return f"{scope}:{name}:f{digest}@v{ver}{self._kv_part(knowledge_version)}"
+
+    def _forecast_type(self, task) -> str:
+        model = task.model_key.strip().lower()
+        if model not in ("dlinear", "patchtst"):
+            model = self.cfg.get("forecast_model", {}).get("type", "patchtst")
+        return "dlinear" if model == "dlinear" else "patchtst"
+
     def _forecast_key(self, task, ver: int,
                       knowledge_version: str = "") -> str:
-        """预测模型缓存 key：项目 + 版本 + 语义知识版本进 key，任一变 → 必然重训。"""
-        model = getattr(task, "model_key", "").strip().lower()
-        suffix = ":" + model if model in ("dlinear", "patchtst") else ""
-        return f"{scoped_key(task.project_id, task.task_id)}{suffix}@v{ver}{self._kv_part(knowledge_version)}"
+        model = self._forecast_type(task)
+        # 目标类型在读历史后判定。有特征时还需考虑离散目标的 CatBoost 和内部 PatchTST。
+        fields = ["context_length", "prediction_length", "epochs", "batch_size", "learning_rate"]
+        if model == "dlinear":
+            fields.extend(["kernel_size", "seed"])
+        if model == "patchtst" or task.feature_sequence_ids:
+            fields.extend(["patch_size", "patch_stride", "d_model", "n_heads", "num_layers"])
+        if task.feature_sequence_ids:
+            fields.append("catboost")
+        config = self.cfg.get("forecast_model", {})
+        return self._model_key(
+            task, model, ver, knowledge_version,
+            targets=list(task.target_sequence_ids), features=list(task.feature_sequence_ids),
+            params={k: config[k] for k in fields if k in config})
 
     def _anomaly_key(self, task, method: str, ver: int,
                      knowledge_version: str = "") -> str:
-        """异常模型缓存 key：项目 + 版本 + 语义知识版本进 key，任一变 → 必然重训。"""
-        return f"{scoped_key(task.project_id, task.task_id)}:{method}@v{ver}{self._kv_part(knowledge_version)}"
+        ids = list(task.sequence_ids)
+        params = {}
+        if method in ("CAUSAL_PATTERN", "MUTUAL_COUPLING"):
+            params = dict(self.cfg.get("anomaly", {}).get("gcad") or {})
+        if method == "MUTUAL_COUPLING":
+            params.pop("corr_threshold", None)  # 与模型工厂一致
+            params["pairs"] = self._extract_coupled_pairs(task, ids)
+        elif method in ("CAUSAL_PATTERN", "TREND_SHIFT"):
+            target, sources = self._extract_roles(task, ids)
+            params["target"] = target
+            if method == "CAUSAL_PATTERN":
+                params["sources"] = sources
+                params["relations"] = self._extract_relations_prior(task, target, ids)
+        elif method == "HISTORICAL_MATCH":
+            # 已确认事件在每轮检测前增量刷新，不计入训练配置。
+            params = self.cfg.get("historical_match", {})
+        span = task.history_range
+        return self._model_key(
+            task, method, ver, knowledge_version, ids=ids, params=params,
+            history=(span.start_time_ms, span.end_time_ms) if task.HasField("history_range") else None)
 
     @staticmethod
     def _kv_part(knowledge_version: str) -> str:
-        """语义知识版本进 key 的安全片段。空 → 不参与 key（兼容旧缓存文件）；
+        """语义知识版本进 key 的安全片段。空 → 不附加可读后缀；
         非空 → `:k<版本>`。知识版本可能是 "2026-08-11-v3" 之类，只留安全字符防
         污染文件名（ModelStore 用 key 落盘）。"""
         kv = (knowledge_version or "").strip()
@@ -478,9 +553,9 @@ class AnalysisEngine:
             config_version: int = 0
     ) -> (PatchTSTForecaster | DLinearForecaster | CatBoostForecaster
           | ConstantForecaster):
-        """缓存命中返回模型；未命中训练 PatchTST 并存入 store。
+        """缓存命中返回模型；未命中训练预测模型并存入 store。
 
-        版本进 key：{task_id}@v{config_version}。版本变 → key 变 → 必然重训，
+        训练配置或任务版本变化时使用新 key，
         天然免疫「旧版本在飞训练覆盖新版本 key」的竞态。同 key 并发到达时
         拿 per-task 锁 double-check，只训一次。
         """
@@ -507,18 +582,7 @@ class AnalysisEngine:
             # 拉多元历史训练：与异常检测同口径，直接取「最近 max_train_points 点」。
             # 不再用 train_ratio 按时间切「前 80%」——数据时间分布可能极不均匀
             # （历史分块 + 多年空档），按时间比例切会落到空档里拿到 0 行。
-            starts = [s.start_time_ms for s in scales.values()
-                      if s.start_time_ms is not None]
-            ends = [s.end_time_ms for s in scales.values()
-                    if s.end_time_ms is not None]
-            if not starts or not ends:
-                raise CoreDataException("查询不到数据范围，无法训练")
-            start_ms = min(starts)
-            end_ms = exclusive_history_end(max(ends))
-            start_ms = self._cap_train_start(start_ms, end_ms, scales)
-            chunk = self.core.get_history(all_ids, start_time_ms=start_ms,
-                                          end_time_ms=end_ms,
-                                          project_id=task.project_id)
+            chunk = self._training_chunk(task.project_id, all_ids, scales)
 
             # 数据推断路由（#6）：先看原始取值类型再转 float——chunk.values 保留
             # C 端原始 Python 类型（int/bool/float/string），缺失=NaN，类型不丢。
@@ -529,14 +593,14 @@ class AnalysisEngine:
                     f"序列 {offender} 为标签类离散（字符串），暂不支持预测")
             target = task.target_sequence_ids[0]
             target_kind = col_kinds.get(target, "continuous")
-            history = self._model_input(chunk.values, all_ids, len(chunk.timestamps_ms))
+            raw = np.asarray(chunk.values, dtype=np.float32)
+            self._require_training_points(raw, all_ids, self._min_train_points(task, col_kinds))
+            history = self._model_input(raw, all_ids, len(chunk.timestamps_ms))
             logger.info("[engine] ②训练预测模型：%d 行 × %d 列，目标 %s=%s",
                         len(history), len(all_ids), target, target_kind)
 
             f = self.cfg.get("forecast_model", {})
-            model_type = getattr(task, "model_key", "").strip().lower()
-            if model_type not in ("dlinear", "patchtst"):
-                model_type = f.get("type", "patchtst")
+            model_type = self._forecast_type(task)
             if target_kind == "discrete" and not task.feature_sequence_ids:
                 # 自变量类离散（[54]）：无特征 → 保持当前值（预测 = 窗口末值，
                 # 用户 08-13 确认不做计划值查询接口，直接用过去值）。
@@ -544,6 +608,10 @@ class AnalysisEngine:
                                         target_sequence_id=target)
             elif target_kind == "discrete":
                 # 因变量类离散（[56]）：有特征 → CatBoost 条件期望
+                if not np.ptp(history[:, 1:], axis=0).any():
+                    raise _DataNotReady("离散预测的训练特征尚无变化")
+                if not f.get("catboost", {}).get("allow_const_label") and not np.ptp(history[:, 0]):
+                    raise _DataNotReady("离散预测的训练目标尚无变化")
                 fc = CatBoostForecaster(
                     sequence_ids=all_ids, target_sequence_id=target,
                     column_kinds=col_kinds,
@@ -586,7 +654,9 @@ class AnalysisEngine:
                     batch_size=_coerce_int(f.get("batch_size"), 64),
                     learning_rate=_coerce_float(f.get("learning_rate"), 1e-3),
                 )
+            check_active()
             fc.fit(history)
+            check_active()
             self.store.save(key, fc)
             return fc
         finally:
@@ -609,7 +679,8 @@ class AnalysisEngine:
         防其随版本数缓慢增长。复合键前缀只清本 project 的任务，不误伤他项目。
         """
         self.store.invalidate_task(project_id, task_id, keep_version)
-        prefix = scoped_key(project_id, task_id)
+        prefix = model_scope(project_id, task_id)
+        self._delivery.clear(scoped_key(project_id, task_id))
         with self._anomaly_due_lock:
             for key in list(self._anomaly_watermarks):
                 if key.startswith(f"{prefix}:"):
@@ -646,6 +717,21 @@ class AnalysisEngine:
                          else "未指定有效的检测方法或序列"))
         logger.info("[engine] 任务 %s 检测类型：methods=%s → 模型=%s",
                     task.task_id, methods, model_methods)
+        key = scoped_key(task.project_id, task.task_id)
+        kv = self._knowledge_version(task)
+        delivery_started = False
+
+        def deliver(events=(), commit_progress=None):
+            nonlocal delivery_started
+            if delivery_started:
+                return ""
+            delivery_started = True
+            note = self._delivery.deliver(key, (config_version, kv), self.sender,
+                                          self._event_write_cap(), events, commit_progress)
+            if note:
+                self._log_event_stats()
+            return note
+
         try:
             # ① 数据门槛（按方法）：各方法有各自的训练数据门槛（config 可调）。
             #    未就绪的方法：数据够 → 本轮训练+检测；不够 → 推迟（不训练不检测），
@@ -658,17 +744,14 @@ class AnalysisEngine:
             deferred: list[str] = []
             ws = task.context_length if task.context_length > 0 else self._window_size
             report = _DetectionRound(ws)
-            kv = self._knowledge_version(task)
             if model_methods:
                 if any(not self.store.is_ready(
                         self._anomaly_key(task, m, config_version, kv))
                         for m in model_methods):
                     all_ids = list(task.sequence_ids)
                     if task.HasField("history_range"):
-                        span = task.history_range
-                        chunk = self.core.get_history(all_ids, start_time_ms=span.start_time_ms,
-                                                      end_time_ms=span.end_time_ms, project_id=task.project_id)
-                        training_matrix = self._chunk_to_float_matrix(chunk).reshape(-1, len(all_ids))
+                        training_matrix = self._get_history_matrix(
+                            task.project_id, all_ids, task.history_range)
                         counts = dict(zip(all_ids, np.isfinite(training_matrix).sum(axis=0)))
                     else:
                         scales = {s.sequence_id: s for s in self.core.get_sequence_data_scale(
@@ -700,75 +783,54 @@ class AnalysisEngine:
                     run_methods = list(model_methods)
 
                 if not run_methods:
-                    return pb.AnomalyResult(
-                        task_id=task.task_id, run_id=f"run-{now}",
-                        generated_at_ms=now,
-                        status=pb.ANALYSIS_STATUS_DATA_NOT_READY,
-                        message=f"数据不足：{'；'.join(deferred)}（暂不训练不检测）",
-                        findings=[], model_version="")
+                    raise _DataNotReady(f"数据不足：{'；'.join(deferred)}（暂不训练不检测）")
 
                 # ② 模型检测（模式偏离异常；无模型方法则跳过）。
                 #    推理输入 = 实时窗口对齐矩阵（见 _run_anomaly_models ③）；训练才用历史。
                 detected, step_ms = self._run_anomaly_models(
                     task, run_methods, config_version, training_matrix=training_matrix,
                     report=report)
+                # warningRule 可填自由文本，仅明确的等级名用于分级。
+                severity = self._resolve_severity(task.warning_rule, pb.SEVERITY_HIGH)
+                level = pb.Severity.Name(severity).removeprefix("SEVERITY_")
                 for f in detected:
                     finding = pb.AnomalyFinding(
                         anomaly_type=f["anomaly_type"],
-                        # 任务级等级名优先（S 定的），模型默认 severity 兜底
-                        severity=task.warning_rule or f["severity"],
+                        severity=level,
                         description=f["description"])
                     if f.get("score") is not None:
                         finding.score = f["score"]
                     if f.get("time") is not None:
                         finding.detected_time_ms = f["time"]
                     findings.append(finding)
-                # 本轮真实跑了检测 → 按「检测窗口 × 百分比」排下一次（有异常→热节奏盯住）
-                if not report.failures:
-                    self._record_anomaly_due(task.project_id, task.task_id, now,
-                                             len(findings), step_ms,
-                                             max_advance=report.max_advance, window_size=ws)
 
-            # ③ 逐点写异常（老师确认 08-10）：一个异常点一个事件，不聚合。
-            #    每个点用自己的时间戳（模型取 index→窗口时间，兜底 now）。
-            #    峰值保护（技术方案 §11.2 之外的生产加固）：每任务每轮最多写 cap 条，
-            #    逐点写不聚合、超上限只能截断（合并事件会丢"逐点"语义）；发送失败不重试
-            #    （失败语义拍板），只计数进结果 message 可观测。
-            cap = self._event_write_cap()
-            sent_ok = sent_fail = capped = 0
+            # ③ 各事件保留原始时间、窗口及依据。入队与评分进度一次提交，
+            #    补发不重复评分，也不占用新一轮 findings。
+            events = []
+            sequences = list(task.sequence_ids)
             for i, f in enumerate(findings):
-                if i >= cap:
-                    capped += 1
+                if detected[i].get("repeat_match"):
                     continue
                 ts = detected[i].get("time", now)
                 if ts <= 0:  # Service 只接收正的 epoch 毫秒，保留相对时间回放的兜底。
                     ts = now
-                ok = self.sender.send_event(
+                events.append(dict(
                     task_id=task.task_id,
                     project_id=task.project_id,
                     event_type=pb.ANOMALY_EVENT_TYPE_ANOMALY,
                     event_time_ms=ts,
                     detection_window=detected[i].get("detection_window"),
                     trigger_basis=f"{f.anomaly_type} {f.description}".strip(),
-                    sequence_ids=list(task.sequence_ids),
+                    sequence_ids=sequences,
                     values=[f.score] if f.score is not None else [],
-                    severity=self._resolve_severity(task.warning_rule,
-                                                    pb.SEVERITY_HIGH),
+                    severity=severity,
                     source=pb.ANOMALY_SOURCE_MODEL_ANOMALY_DETECTION,
-                )
-                if ok:
-                    sent_ok += 1
-                    self._event_stats["anomaly_ok"] += 1
-                else:
-                    sent_fail += 1
-                    self._event_stats["anomaly_fail"] += 1
-                    logger.info("[engine] ③逐点写 S 异常失败：点 %s（S 未起/连不上）", ts)
-            if capped:
-                self._event_stats["anomaly_cap"] += capped
-                logger.info("[engine] 任务 %s 单轮写事件超上限：截断 %d 条（cap=%d）",
-                            task.task_id, capped, cap)
-            if sent_fail or capped:
-                self._log_event_stats()
+                ))
+            write_note = deliver(events, lambda: self._commit_progress(report))
+            if not report.failures and not is_manual():
+                publish(lambda: self._record_anomaly_due(
+                    task.project_id, task.task_id, now, len(findings), step_ms,
+                    max_advance=report.max_advance, window_size=ws))
 
             note = (f"；推迟：{'；'.join(deferred)}（数据不足，待增长后自动开始）"
                     if deferred else "")
@@ -776,15 +838,9 @@ class AnalysisEngine:
                 note += "；本轮未评分：" + "；".join(report.pending)
             if report.failures:
                 note += "；检测异常：" + "；".join(report.failures)
-            write_note = ""
-            if sent_fail or capped:
-                write_note = (f"；写 S 成功 {sent_ok} 条"
-                              + (f"，失败 {sent_fail} 条" if sent_fail else "")
-                              + (f"，超上限截断 {capped} 条" if capped else ""))
             round_ms = (time.perf_counter() - t0) * 1e3
-            logger.info("[engine] 异常任务 %s 完成：总 %.1fms，检出 %d 条，"
-                        "写 S 成功 %d / 失败 %d",
-                        task.task_id, round_ms, len(findings), sent_ok, sent_fail)
+            logger.info("[engine] 异常任务 %s 完成：总 %.1fms，检出 %d 条%s",
+                        task.task_id, round_ms, len(findings), write_note)
             summary = "异常检测未完整执行" if report.failures else "异常检测完成"
             return pb.AnomalyResult(
                 task_id=task.task_id, run_id=f"run-{now}",
@@ -795,28 +851,31 @@ class AnalysisEngine:
         except _DataNotReady as e:
             return pb.AnomalyResult(
                 task_id=task.task_id, run_id=f"run-{now}", generated_at_ms=now,
-                status=pb.ANALYSIS_STATUS_DATA_NOT_READY, message=str(e))
+                status=pb.ANALYSIS_STATUS_DATA_NOT_READY, message=str(e) + deliver())
         except _SlideNotAdvanced as e:
             # 窗口未推进到 slide 步长：本轮跳过（正常结果，非失败，可查询可观察）。
             # 已 fetch 了窗口、但没真检测——把下次排到 slide 步长之后，避免
             # 每个 tick 都去 fetch 空跑（动态间隔下任务平时是"到点才 fetch"）。
             slide_ms = int(getattr(task, "slide_step_ms", 0) or 0)
-            if slide_ms > 0:
-                with self._anomaly_due_lock:
-                    self._anomaly_due[scoped_key(task.project_id, task.task_id)] = \
-                        now + slide_ms
+            if slide_ms > 0 and not is_manual():
+                def defer():
+                    with self._anomaly_due_lock:
+                        self._anomaly_due[scoped_key(task.project_id, task.task_id)] = now + slide_ms
+                publish(defer)
             logger.info("[engine] 任务 %s %s（本轮跳过）", task.task_id, e)
             return pb.AnomalyResult(
                 task_id=task.task_id, run_id=f"run-{now}",
                 generated_at_ms=now, status=pb.ANALYSIS_STATUS_SUCCESS,
-                message=f"窗口未推进，本轮跳过（{e}）",
+                message=f"窗口未推进，本轮跳过（{e}）" + deliver(),
                 findings=[], model_version="")
         except CoreDataUnavailable as e:
             logger.info(f"[engine] C 端不可用：{e}")
             return pb.AnomalyResult(
                 task_id=task.task_id, run_id=f"run-{now}",
                 generated_at_ms=now, status=pb.ANALYSIS_STATUS_UPSTREAM_UNAVAILABLE,
-                message=str(e), findings=[], model_version="")
+                message=str(e) + deliver(), findings=[], model_version="")
+        except RunCancelled:
+            raise
         except Exception as e:
             logger.info(f"[engine] 异常链路异常：{e}")
             return pb.AnomalyResult(
@@ -868,19 +927,16 @@ class AnalysisEngine:
         return _coerce_int(self.cfg.get("anomaly", {}).get("minimum_confirmed_events"), 1)
 
     def _event_write_cap(self) -> int:
-        """写事件峰值保护：每任务每轮最多写多少条事件。
-
-        逐点写不聚合（老师确认 08-10，一个异常点一个事件）→ 超上限只能截断不能合并；
-        上限值按联调真实负载再调（现在是占位默认 50）。
-        """
+        """每任务每轮新发与补发共用的上限。"""
         return _coerce_int(self.cfg.get("anomaly", {}).get("max_events_per_run"), 50)
 
     def _log_event_stats(self) -> None:
-        """打印累计写事件计数（只在有失败/截断时调，避免每 tick 刷屏）。"""
+        """打印累计写事件计数。"""
         s = self._event_stats
-        logger.info("[engine] 写事件累计：异常成功 %d/失败 %d/截断 %d；"
+        logger.info("[engine] 写事件累计：异常成功 %d/失败 %d/延后 %d/溢出 %d/版本清理 %d；"
                     "预警成功 %d/失败 %d",
                     s["anomaly_ok"], s["anomaly_fail"], s["anomaly_cap"],
+                    s["anomaly_dropped"], s["anomaly_discarded"],
                     s["forecast_ok"], s["forecast_fail"])
 
     def _historical_match_gate_reasons(self, task: pb.AnomalyTaskConfig,
@@ -915,8 +971,7 @@ class AnalysisEngine:
         取不到 → 0（调用方保持立即到期，不节流）。
 
 
-        模型首训复用：key = "{task_id}:{method}@v{ver}"，训好一直复用；
-        版本变 → key 变 → 必然重训。未知方法名 → logger.warning 跳过；
+        各方法按训练配置和版本复用已训模型。未知方法名 → logger.warning 跳过；
         仅当存在未训方法时才拉历史数据。
 
         多自变量→单因变量场景：
@@ -987,15 +1042,27 @@ class AnalysisEngine:
             return [], 0
 
         # ③ 拉数据：训练用历史矩阵；检测用实时窗口对齐矩阵（统一 [时间×序列]）。
-        #    C 不可达/无数据 → 异常向上抛，run_anomaly 报 FAILED（而不是"没检出"）。
+        #    训练点不足会推迟相应方法，Core 查询错误则交给 run_anomaly 处理。
+        ws = task.context_length if task.context_length > 0 else self._window_size
+        standalone = report is None
+        report = report or _DetectionRound(ws)
         if to_train:
             if training_matrix is None:
                 training_matrix = self._get_history_matrix(task.project_id, seq_ids)
-            history = self._model_input(training_matrix, seq_ids, len(training_matrix))
+            # 概览点数在截断、分桶后可能减少。逐方法复查，保留其它可用模型。
+            for method in to_train:
+                try:
+                    self._require_training_points(
+                        training_matrix, seq_ids, self._anomaly_min_points(task, method))
+                except _DataNotReady as e:
+                    report.pending.append(f"{method}（{e}）")
+                    ready.pop(method)
+            if not ready:
+                raise _DataNotReady("；".join(report.pending))
+            if any(method in ready for method in to_train):
+                history = self._model_input(training_matrix, seq_ids, len(training_matrix))
         window = self.core.get_aligned_real_time_window(seq_ids,
                                                         project_id=task.project_id)
-        ws = task.context_length if task.context_length > 0 else self._window_size
-        report = report or _DetectionRound(ws)
         times = window.timestamps_ms
         if not times or len(times) != len(window.values) or window.sequence_ids != seq_ids:
             raise _DataNotReady("实时窗口为空或与请求的时间、序列不匹配")
@@ -1006,6 +1073,7 @@ class AnalysisEngine:
         # ④ 逐模型训练/检测：单模型异常不影响其他模型
         completed = 0
         for method, model in ready.items():
+            check_active()
             key = self._anomaly_key(task, method, config_version, kv)
             previous = self._anomaly_watermarks.get(key)
             incremental = hasattr(type(model), "score_bounds")
@@ -1016,17 +1084,28 @@ class AnalysisEngine:
             try:
                 if method in to_train:
                     model.fit(history)
+                    check_active()
                 if not getattr(model, "fitted", True):
                     raise _DataNotReady("模型尚未完成训练")
                 if method in to_train:
                     self.store.save(key, model)
                 detected, progress = self._detect_window(
                     model, method, window, ws, previous if incremental else None, report)
-                # 所有分段检测成功才推进该方法。其他方法失败时可独立补跑。
-                with self._anomaly_due_lock:
-                    self._anomaly_watermarks[key] = progress
+                if method == "HISTORICAL_MATCH":
+                    for hit in detected:
+                        event_id = hit.get("matched_event_id")
+                        if event_id:
+                            span = hit["detection_window"]
+                            match = (event_id, hit["time"], span.start_time_ms, span.end_time_ms)
+                            if previous and match in previous.matches:
+                                hit["repeat_match"] = True  # 保留查询结果，避免重复入队
+                            progress.matches.add(match)
+                # 成功的方法先暂存进度，生成待发事件后一起提交，避免中途取消造成漏报。
+                report.progress[key] = progress
                 completed += 1
                 findings.extend(detected)
+            except RunCancelled:
+                raise
             except _DataNotReady as e:
                 report.pending.append(f"{method}（{e}）")
             except Exception as e:
@@ -1038,7 +1117,13 @@ class AnalysisEngine:
             if report.pending:
                 raise _DataNotReady("；".join(report.pending))
             raise _SlideNotAdvanced(f"无新数据或不足 slide_step_ms={task.slide_step_ms}ms")
+        if standalone:
+            publish(lambda: self._commit_progress(report))
         return findings, step_ms
+
+    def _commit_progress(self, report: _DetectionRound) -> None:
+        with self._anomaly_due_lock:
+            self._anomaly_watermarks.update(report.progress)
 
     def _detect_window(self, model, method: str, window: AlignedWindow, ws: int,
                        previous: _Progress | None,
@@ -1072,6 +1157,7 @@ class AnalysisEngine:
         report.max_advance = min(report.max_advance, capacity)
         findings = []
         for offset in range(0, len(times) - overlap, capacity):
+            check_active()
             segment = times[offset:offset + ws]
             span = pb.TimeRange(start_time_ms=segment[0], end_time_ms=segment[-1])
             for finding in model.detect(matrix[offset:offset + ws]):
@@ -1217,27 +1303,55 @@ class AnalysisEngine:
             prior[seq_index[src]] = float(getattr(r, "confidence", 0.0) or 0.0)
         return prior
 
-    def _get_history_matrix(self, project_id: str,
-                            seq_ids: list[str]) -> np.ndarray:
-        """从 C 拉历史数据，转成 [time, seq_count] 矩阵。
+    @staticmethod
+    def _require_training_points(matrix: np.ndarray, seq_ids: list[str], need: int) -> None:
+        """逐列统计实际训练区间的有效观测，不把补值算入门槛。"""
+        if not len(matrix):
+            raise _DataNotReady("训练窗口为空，未取得有效采样点")
+        if matrix.ndim != 2 or matrix.shape[1] != len(seq_ids):
+            raise _DataNotReady("训练窗口列数与请求不一致")
+        counts = np.isfinite(matrix).sum(axis=0)
+        missing = [f"{sid}={n}" for sid, n in zip(seq_ids, counts) if n < need]
+        if missing:
+            raise _DataNotReady(f"训练区间有效点不足：{'，'.join(missing)}（需要 {need}）")
 
-        按 training.max_train_points 截最近 N 点（防全量历史把 gRPC 消息撑爆，
-        与预测训练取数同口径）；上限 0 = 不截。
-        """
-        scales = {s.sequence_id: s
-                  for s in self.core.get_sequence_data_scale(seq_ids,
-                                                             project_id=project_id)}
-        starts = [s.start_time_ms for s in scales.values()
-                  if s.start_time_ms is not None]
-        ends = [s.end_time_ms for s in scales.values()
-                if s.end_time_ms is not None]
-        if not starts or not ends:
+    def _training_chunk(self, project_id: str, seq_ids: list[str],
+                        scales: dict[str, SequenceDataScale],
+                        history_range: pb.TimeRange | None = None) -> HistoricalDataChunk:
+        """显式、自动区间均先限制请求跨度，再限制实际行数，保留原始值类型。"""
+        starts = [s.start_time_ms for s in scales.values() if s.start_time_ms is not None]
+        ends = [s.end_time_ms for s in scales.values() if s.end_time_ms is not None]
+        if history_range is not None:
+            start_ms, end_ms = history_range.start_time_ms, history_range.end_time_ms
+        elif starts and ends:
+            start_ms, end_ms = min(starts), exclusive_history_end(max(ends))
+        else:
+            start_ms = end_ms = None
+        if start_ms is not None:
+            # 显式区间可能延伸到最后一个观测之后，空白时段不占训练点数。
+            cap_end = min(end_ms, exclusive_history_end(max(ends))) if ends else end_ms
+            start_ms = self._cap_train_start(start_ms, cap_end, scales)
+            chunk = self.core.get_history(seq_ids, start_time_ms=start_ms, end_time_ms=end_ms,
+                                          project_id=project_id)
+        else:
             chunk = self.core.get_history(seq_ids, project_id=project_id)
-            return self._chunk_to_float_matrix(chunk)
-        end_ms = exclusive_history_end(max(ends))
-        start_ms = self._cap_train_start(min(starts), end_ms, scales)
-        chunk = self.core.get_history(seq_ids, start_time_ms=start_ms,
-                                      end_time_ms=end_ms, project_id=project_id)
+        if chunk.sequence_ids != seq_ids or any(len(row) != len(seq_ids) for row in chunk.values):
+            raise _DataNotReady("训练窗口与请求的序列不匹配")
+        limit = self._max_train_points()
+        if limit and len(chunk.values) > limit:
+            return HistoricalDataChunk(chunk.timestamps_ms[-limit:], chunk.sequence_ids,
+                                       chunk.values[-limit:], chunk.is_last_chunk)
+        return chunk
+
+    def _get_history_matrix(self, project_id: str, seq_ids: list[str],
+                            history_range: pb.TimeRange | None = None) -> np.ndarray:
+        scales = {}
+        if history_range is None or self._max_train_points():
+            scales = {s.sequence_id: s for s in self.core.get_sequence_data_scale(
+                seq_ids, project_id=project_id)}
+        chunk = self._training_chunk(project_id, seq_ids, scales, history_range)
+        if not len(chunk.values):
+            return np.empty((0, len(seq_ids)))
         return self._chunk_to_float_matrix(chunk)
 
     @staticmethod
@@ -1262,26 +1376,26 @@ class AnalysisEngine:
             rows.append(out)
         return np.array(rows, dtype=float)
 
+    def _max_train_points(self) -> int:
+        return max(0, _coerce_int(self.cfg.get("training", {}).get("max_train_points"), 0))
+
     def _cap_train_start(self, start_ms: int, end_ms: int,
                          scales: dict) -> int:
-        """训练取数点数上限：把起点往后抬，只取最近 max_train_points 点。
-
-        用最细采样间隔换算时间窗（窗口偏小 → 点数偏少，宁可少取也别超上限）；
-        无上限（max_train_points=0）或无采样间隔可推断 → 原样返回 start_ms。
-        """
-        max_pts = _coerce_int(self.cfg.get("training", {}).get("max_train_points") or 0, 0)
-        if max_pts <= 0:
+        """用与 Core 分桶一致的最粗采样间隔换算跨度。0 表示不限。"""
+        max_pts = self._max_train_points()
+        if not max_pts:
             return start_ms
         intervals = [
             (s.end_time_ms - s.start_time_ms) / (s.point_count - 1)
             for s in scales.values()
             if s.point_count and s.point_count > 1
             and s.start_time_ms is not None and s.end_time_ms is not None
+            and s.end_time_ms > s.start_time_ms
         ]
         if not intervals:
             return start_ms
-        step_ms = min(intervals)   # 最细间隔 → 时间窗最小 → 最保守点数
-        return max(start_ms, end_ms - int(max_pts * step_ms))
+        step_ms = max(1, int(max(intervals)))
+        return max(start_ms, end_ms - max_pts * step_ms)
 
     # ================= 工具 =================
 
@@ -1349,21 +1463,15 @@ class AnalysisEngine:
         return kinds
 
     def _resolve_severity(self, rule: str | None, default: int) -> int:
-        """任务 warning_rule（S 设任务时直接给的等级名）→ proto Severity 枚举值。
-
-        危险等级由 S 定、P 只存着用，不自己分级。proto 枚举名带 SEVERITY_ 前缀
-        （SEVERITY_HIGH）且字段只认全名，这里兼容 "HIGH" / "SEVERITY_HIGH" 两种
-        形态；空/未知等级名 → default（保持既有默认，不崩）。
-        """
+        """仅识别明确的等级名（如 HIGH 或 SEVERITY_HIGH），自由文本保留原意并使用默认等级。"""
         name = (rule or "").strip().upper()
         if not name:
             return default
         if not name.startswith("SEVERITY_"):
             name = "SEVERITY_" + name
         try:
-            return pb.Severity.Value(name)
+            return pb.Severity.Value(name) or default  # UNSPECIFIED 视为未配置
         except ValueError:
-            logger.info("[engine] 未知等级名 %r，severity 用默认", rule)
             return default
 
     def _check_forecast_risks(
@@ -1399,6 +1507,7 @@ class AnalysisEngine:
         basis = "预测违反约束：" + ", ".join(dict.fromkeys(v.constraint_id for v in violations))
         if first is None:
             basis += "（未提供违规时刻，事件时间取预测区间起点）"
+        check_active()
         try:
             ok = self.sender is not None and self.sender.send_event(
                 task_id=task.task_id, project_id=task.project_id,
@@ -1410,6 +1519,8 @@ class AnalysisEngine:
                 source=pb.ANOMALY_SOURCE_FORECAST,
                 rule_set_id=ref.rule_set_id if ref is not None else "",
                 rule_instance_id=ref.rule_instance_id if ref is not None else "")
+        except RunCancelled:
+            raise
         except Exception:
             logger.exception("[engine] 任务 %s 预警上报失败", task.task_id)
             ok = False

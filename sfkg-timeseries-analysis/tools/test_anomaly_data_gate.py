@@ -356,7 +356,8 @@ def test_knowledge_version_invalidates_model() -> None:
     # 无 kv 的裸 key 与带 kv 的 key 必须不同（防止绕过）
     assert eng._anomaly_key(task, "HISTORICAL_MATCH", 1) != key_v1, \
         "无 kv key ≠ 有 kv key"
-    assert eng._forecast_key(task, 1, "v1") != eng._forecast_key(task, 1, "v2"), \
+    forecast = pb.ForecastTaskConfig(task_id="t-kv", target_sequence_ids=["a"])
+    assert eng._forecast_key(forecast, 1, "v1") != eng._forecast_key(forecast, 1, "v2"), \
         "预测 key 也应带 kv"
     _ok("裸 key ≠ 带 kv key；预测 key 同样区分 kv")
 
@@ -536,11 +537,11 @@ def test_coupled_pairs_under_new_relation_spec() -> None:
     _ok("不在任务里的序列的互耦对跳过")
 
 
-# ================= 事件写入峰值保护（上限截断 + 失败计数） =================
+# ================= 事件写入峰值保护（上限补发 + 失败计数） =================
 
 def test_event_write_cap_and_failure_count() -> None:
-    print("\n[事件写入峰值保护：上限截断 + 失败计数]")
-    # 3 条确认事件 → HISTORICAL_MATCH 最多报 3 条；cap=2 → 写 2、截断 1
+    print("\n[事件写入峰值保护：上限补发 + 失败计数]")
+    # 3 条确认事件 → HISTORICAL_MATCH 最多报 3 条；cap=2 → 写 2、暂存 1
     sender = FakeSender()
     eng = AnalysisEngine(
         core_client=SpikeCore({"a": 50}), result_client=sender,
@@ -556,12 +557,12 @@ def test_event_write_cap_and_failure_count() -> None:
     assert res.status == pb.ANALYSIS_STATUS_SUCCESS
     assert len(res.findings) == 3, f"应检出 3 条（top_k=3），实际 {len(res.findings)}"
     assert len(sender.sent) == 2, "cap=2 → 只写 2 条"
-    assert "成功 2 条" in res.message and "截断 1 条" in res.message, \
-        f"消息应带截断说明，实际 {res.message!r}"
+    assert "成功 2 条" in res.message and "待补发 1 条" in res.message, \
+        f"消息应带待补发说明，实际 {res.message!r}"
     assert eng._event_stats["anomaly_ok"] == 2 and eng._event_stats["anomaly_cap"] == 1
-    _ok("超上限 → 截断并进消息（写 2 截 1）")
+    _ok("超上限 → 暂存并进消息（写 2 存 1）")
 
-    # 发送失败 → 计数进消息，不重试
+    # 发送失败 → 计数进消息，本轮不重复尝试
     failing = FailingSender()
     eng2 = AnalysisEngine(
         core_client=SpikeCore({"a": 50}), result_client=failing,
@@ -577,7 +578,8 @@ def test_event_write_cap_and_failure_count() -> None:
     assert res2.status == pb.ANALYSIS_STATUS_SUCCESS
     assert "失败 3 条" in res2.message, f"失败应计数进消息，实际 {res2.message!r}"
     assert eng2._event_stats["anomaly_fail"] == 3
-    _ok("发送失败 → 计数进消息（不重试）")
+    assert "待补发 3 条" in res2.message and len(failing.sent) == 3
+    _ok("发送失败 → 计数进消息（本轮不重复尝试）")
 
 
 # ================= B. MODEL_NOT_READY 查询合成 =================

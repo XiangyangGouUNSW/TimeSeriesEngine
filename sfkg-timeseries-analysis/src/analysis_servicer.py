@@ -116,11 +116,13 @@ class AnalysisServicer(pb_grpc.TimeseriesAnalysisServiceServicer):
         ts = int(getattr(request, "task_timestamp_ms", 0) or 0)
         ver = ts if ts > 0 else int(request.config_version)
         pid = self._resolve_project(request.meta, task)
-        old = self._registry.get(pid, task.task_id)
-        changed = old is not None and old.config_version != ver
-        self._registry.register(pid, task, kind, ver)
-        if changed and self._engine is not None:
-            self._engine.invalidate_task(pid, task.task_id, keep_version=ver)
+        with self._registry.locked():
+            old = self._registry.get(pid, task.task_id)
+            current = self._registry.register(pid, task, kind, ver)
+            if old is not None and old is not current:
+                self._repository.clear(pid, task.task_id)
+                if self._engine is not None:
+                    self._engine.invalidate_task(pid, task.task_id, keep_version=ver)
         logger.info("Sync%s: project=%s task_id=%s version=%d%s 已注册"
                     "（调度器周期执行）",
                     name, pid, task.task_id, ver,
@@ -157,14 +159,16 @@ class AnalysisServicer(pb_grpc.TimeseriesAnalysisServiceServicer):
                            request.status, pid, request.task_id)
             return _ack(request.task_id, False,
                         pb.ANALYSIS_STATUS_INVALID_REQUEST, "未知任务状态")
-        ok = self._registry.set_status(pid, request.task_id, local)
+        with self._registry.locked():
+            ok = self._registry.set_status(pid, request.task_id, local)
+            if local == TaskStatus.DELETED:
+                self._repository.clear(pid, request.task_id)
+                if self._engine is not None:
+                    self._engine.invalidate_task(pid, request.task_id)
         # A cascade may be retried after the first acknowledgement was lost.
         if not ok and local != TaskStatus.DELETED:
             return _ack(request.task_id, False, pb.ANALYSIS_STATUS_FAILED,
                         "任务不存在")
-        # 删除任务时清掉它的模型（生命周期卫生：删任务不该留孤儿模型文件）
-        if local == TaskStatus.DELETED and self._engine is not None:
-            self._engine.invalidate_task(pid, request.task_id)
         name = pb.AnalysisTaskStatus.Name(request.status)
         logger.info("UpdateTaskStatus: project=%s task_id=%s → %s",
                     pid, request.task_id, name)

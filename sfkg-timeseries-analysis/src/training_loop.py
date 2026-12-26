@@ -6,15 +6,26 @@
 
 from __future__ import annotations
 
+import hashlib
 import logging
 import re
 import threading
 from pathlib import Path
 from typing import Any, Callable
 
+from execution import check_active, publish
 from project import DEFAULT_PROJECT, normalize_project, scoped_key
 
 logger = logging.getLogger(__name__)
+
+
+def model_scope(project_id: str, task_id: str) -> str:
+    """为方法名、配置摘要、版本及 .pt.tmp 预留空间，不截断业务标识。"""
+    scope = scoped_key(project_id, task_id)
+    raw = scope.encode()
+    if len(raw) > 150 or "/" in scope:
+        return "~" + hashlib.sha256(raw).hexdigest()
+    return scope
 
 
 def _version_of(key: str) -> int | None:
@@ -36,6 +47,7 @@ def _belongs_to_scoped(key: str, project_id: str, task_id: str) -> bool:
     """
     scoped = scoped_key(project_id, task_id)
     if (key == scoped
+            or key.startswith(f"{model_scope(project_id, task_id)}:")
             or key.startswith(f"{scoped}@v")
             or key.startswith(f"{scoped}:")):
         return True
@@ -63,20 +75,25 @@ class ModelStore:
         return self._model_dir / f"{key}.pt"
 
     def save(self, key: str, model: Any) -> None:
-        # 先写内存（立刻可用），再原子写磁盘（tmp + rename，避免读到半截文件）
-        with self._lock:
-            self._models[key] = model
+        # 序列化耗时较长，先在锁外写临时文件。任务仍有效才同时发布磁盘和内存缓存。
+        check_active()
         self._model_dir.mkdir(parents=True, exist_ok=True)
         p = self._path(key)
-        if hasattr(model, "save"):
-            tmp = p.with_name(p.name + ".tmp")
-            try:
+        tmp = p.with_name(p.name + ".tmp") if hasattr(model, "save") else None
+
+        def commit():
+            with self._lock:
+                if tmp is not None:
+                    tmp.replace(p)
+                self._models[key] = model
+
+        try:
+            if tmp is not None:
                 model.save(tmp)
-                tmp.replace(p)          # rename 原子替换，旧模型文件被覆盖
-            except Exception:
-                if tmp.exists():
-                    tmp.unlink()        # 写失败清掉临时文件，不留半截
-                raise
+            publish(commit)
+        finally:
+            if tmp is not None:
+                tmp.unlink(missing_ok=True)
         logger.info("[ModelStore] save %s（内存 + %s）", key, p)
 
     def get(self, key: str) -> Any:
@@ -89,6 +106,7 @@ class ModelStore:
             try:
                 model = loader(key, p)      # 磁盘加载放锁外（避免持锁做 IO）
             except Exception:
+                check_active()
                 # 缓存损坏 / 格式不符（torch.load 失败、缺 key、model_type 未知）→
                 # 删掉坏文件、返回 None，上层据此重训重建；不因一个坏 .pt 让整轮崩溃。
                 logger.exception("[ModelStore] 加载 %s 失败，删除损坏缓存并重建", key)
@@ -97,8 +115,11 @@ class ModelStore:
                 except OSError:
                     pass
                 return None
-            with self._lock:
-                self._models[key] = model
+            def remember():
+                with self._lock:
+                    self._models[key] = model
+
+            publish(remember)
             return model
         return None
 

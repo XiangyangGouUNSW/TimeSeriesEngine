@@ -35,7 +35,7 @@ data:
 training:
   max_train_points: 100000     # 训练取数点数上限（每序列）：只取最近 N 点，防全量历史
                                #   把 gRPC 消息撑爆（真 C 端全量历史实测 >130MB）。
-                               #   0 = 不截。点数换算时间窗用最细采样间隔（保守偏少）。
+                               #   0 = 不截。按最粗采样间隔估算跨度，分桶后再限制行数。
 
 forecast_model:
   type: "dlinear"              # 预测模型：DLinear（AAAI 2023 线性族，合同验收方法；
@@ -94,10 +94,10 @@ anomaly:
   # 有 1 条确认事件（事件 ID 由 S 经 semantic_context.confirmed_historical_event_ids
   # 下发）；不足 → 该方法推迟（DATA_NOT_READY），等事件积累后自动开始。
   minimum_confirmed_events: 1
-  # 写事件峰值保护：每任务每轮最多写多少条事件（异常逐点写、预测预警共用）。
-  # 逐点写不聚合（一个异常点一个事件）→ 超上限只能截断（合并会丢逐点语义），
-  # 截断/失败计数进结果 message 可观测；数值按联调真实负载再调（现在占位 50）。
+  # 每个检测任务单轮的事件发送上限，含上轮待补发事件。
   max_events_per_run: 50
+  # 超出单轮上限或发送失败的事件仅暂存于内存，任务换版、删除或进程重启后清空。
+  max_pending_events_per_task: 1000
   # 深度 GCAD（AAAI 2025，arXiv 2501.13493）超参：TSMixerRevIN 预测器 + 梯度格兰杰
   # 因果图 + 对称稀疏化 + 因果偏差打分（CAUSAL_PATTERN 与 MUTUAL_COUPLING 共用）。
   # 论文协议：80/20 train/validation 切分（val_frac）、验证段早停回滚最优（patience）、
@@ -130,8 +130,7 @@ anomaly:
     max_train_windows: 10000  # 训练/验证段窗口上限（生产护栏；D-3 训练窗 2234 < 上限，
                               #   验收协议不受影响；0 = 论文无截断）
     train_budget_s: 0     # fit 墙钟预算（秒）；0 = 关闭（论文训练须完整跑完，早停兜底）。
-                          #   超 scheduler.train_timeout_s=300 的轮次结果会被弃权、模型
-                          #   仍落 ModelStore，下 tick 缓存命中（training_loop 语义）
+                          #   超过 scheduler.train_timeout_s 后，不再发布本轮结果或新模型。
     val_frac: 0.2         # 80/20 切分：训练段训模型+正常图，验证段定阈值
     seed: 0
     corr_threshold: 0.1   # 相关性先验：|corr|<该值 → 对应边清零
@@ -163,7 +162,7 @@ scheduler:
   infer_queue_size: 32         # 推理队列有界深度
   train_workers: 1             # 训练 worker 数：重型训练串行，避免抢 torch 全局线程池
   infer_workers: 2             # 在线检测/预测 worker 数（并行度）
-  train_timeout_s: 300         # 训练类任务单次执行超时上限（s），到点丢弃本轮、下 tick 重试
+  train_timeout_s: 300         # 训练类任务单次执行超时上限（s），旧线程退出后可重试
   infer_timeout_s: 60          # 推理类任务单次执行超时上限（s）
 
 result_repository:

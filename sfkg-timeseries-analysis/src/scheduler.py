@@ -12,7 +12,7 @@
   - 队列满：put_nowait + queue.Full 捕获 → 跳过，下个 tick 重试，不阻塞不崩溃；
   - 消费前重校验：worker 弹任务后重取 rec，检查存在/ENABLED/kind/版本一致，
     丢弃 disable 中途、版本变更中途、已删除任务的过时 job；
-  - 单任务超时：train/infer 池各自超时上限，到点丢弃本轮、下个 tick 重试，释放 worker；
+  - 单任务超时：到点释放 worker，旧线程退出前不再并发执行同一任务；
   - worker 崩溃保护：worker 循环兜底 except，单次处理异常不杀 worker 线程。
 """
 
@@ -25,15 +25,16 @@ import time
 from collections import namedtuple
 
 from analysis_engine import AnalysisEngine
+from execution import RunCancelled, check_active, execution_scope, publish
 from project import scoped_key
 from result_repository import ResultRepository
 from task_registry import TaskKind, TaskRecord, TaskRegistry, TaskStatus
 
 logger = logging.getLogger(__name__)
 
-# 队列任务：只带 project/id/kind/版本，worker 消费时从 registry 拉最新 task
-# （不把可变 proto 塞进队列造成跨线程共享，S 更新配置后 worker 拿到的就是新配置）。
-Job = namedtuple("Job", ["project_id", "task_id", "kind", "config_version"])
+# 队列不存配置本体。generation 还能识别同版本删除重建或停用后重新启用。
+Job = namedtuple("Job", ["project_id", "task_id", "kind", "config_version",
+                         "generation", "manual"], defaults=(None, False))
 
 # inflight 去重键：跨项目隔离（同 task_id 不同 project 是两条独立任务，可并发入队）
 _job_key = lambda project_id, task_id: scoped_key(project_id, task_id)
@@ -59,7 +60,7 @@ class Scheduler(threading.Thread):
         self.repository = repository
         self.interval = interval_seconds
         # 单任务执行超时上限（秒）：0 或负 = 不限制。训练/推理耗时差一个量级，
-        # 分开配置更合理（训练分钟级、推理秒级）。超时丢弃本轮、下 tick 重试。
+        # 分开配置更合理（训练分钟级、推理秒级）。
         self._train_timeout_s = train_timeout_s
         self._infer_timeout_s = infer_timeout_s
         # producer 轮转起点：有界队列 + 固定顺序遍历会让前面任务占死队列、后面饿死，
@@ -73,6 +74,7 @@ class Scheduler(threading.Thread):
         self._infer_queue = queue.Queue(maxsize=infer_queue_size)
         self._train_inflight: set[str] = set()
         self._infer_inflight: set[str] = set()
+        self._running: set[str] = set()  # 含超时后尚未退出的后台线程
         self._inflight_lock = threading.Lock()
 
         self._train_workers = [
@@ -110,14 +112,14 @@ class Scheduler(threading.Thread):
             tasks = tasks[start:] + tasks[:start]   # 轮转起点：防固定顺序饿死
         now_ms = int(time.time() * 1000)
         now = time.monotonic()
-        active = {(r.project_id, r.task_id, r.config_version) for r in tasks}
+        active = {(r.generation, getattr(r.task, "run_interval_seconds", 0)) for r in tasks}
         self._next_run = {key: due for key, due in self._next_run.items() if key in active}
         enq_train = enq_infer = skip_due = 0
         for rec in tasks:
             try:
                 period = getattr(rec.task, "run_interval_seconds", 0)
                 if period:
-                    key = (rec.project_id, rec.task_id, rec.config_version)
+                    key = (rec.generation, period)
                     if now < self._next_run.get(key, 0):
                         skip_due += 1
                         continue
@@ -131,13 +133,6 @@ class Scheduler(threading.Thread):
                     continue
                 if self.engine.needs_training(rec.task, rec.kind,
                                               rec.config_version):
-                    if rec.kind == TaskKind.FORECAST:
-                        # 模型失效/版本变化需重训 → 解除预测 next_due 门控，
-                        # 训完立刻出新一轮预测，不等旧的动态间隔
-                        self.engine.reset_forecast_due(rec.project_id, rec.task_id)
-                    elif rec.kind == TaskKind.ANOMALY:
-                        # 异常同理：解除 next_due，重训完成立刻出新一轮检测
-                        self.engine.reset_anomaly_due(rec.project_id, rec.task_id)
                     if self._enqueue(self._train_queue, self._train_inflight,
                                      rec, "train"):
                         enq_train += 1
@@ -174,11 +169,11 @@ class Scheduler(threading.Thread):
         if rec is None or rec.kind.value != kind or rec.status != TaskStatus.ENABLED:
             return False
         if self.engine.needs_training(rec.task, rec.kind, rec.config_version):
-            return self._enqueue(self._train_queue, self._train_inflight, rec, "train")
-        return self._enqueue(self._infer_queue, self._infer_inflight, rec, "infer")
+            return self._enqueue(self._train_queue, self._train_inflight, rec, "train", manual=True)
+        return self._enqueue(self._infer_queue, self._infer_inflight, rec, "infer", manual=True)
 
     def _enqueue(self, q: queue.Queue, inflight: set[str], rec: TaskRecord,
-                 pool: str) -> bool:
+                 pool: str, *, manual: bool = False) -> bool:
         """入队：先加 inflight 再 put_nowait；队列满回滚 inflight 并跳过。
 
         先加 inflight 防「worker 已消费完、producer 后加」造成永久残留；
@@ -187,12 +182,12 @@ class Scheduler(threading.Thread):
         """
         key = _job_key(rec.project_id, rec.task_id)
         with self._inflight_lock:
-            if key in self._train_inflight or key in self._infer_inflight:
+            if key in self._train_inflight or key in self._infer_inflight or key in self._running:
                 return False
             inflight.add(key)
         try:
             q.put_nowait(Job(rec.project_id, rec.task_id, rec.kind,
-                             rec.config_version))
+                             rec.config_version, rec.generation, manual))
             return True
         except queue.Full:
             with self._inflight_lock:
@@ -235,58 +230,67 @@ class Scheduler(threading.Thread):
             logger.info("[scheduler] 任务 %s 版本已变 %d→%d，丢弃过时 %s job",
                         job.task_id, job.config_version, rec.config_version, pool)
             return
+        if job.generation is not None and job.generation is not rec.generation:
+            return
         timeout = self._train_timeout_s if pool == "train" else self._infer_timeout_s
         if timeout and timeout > 0:
             self._run_job_with_timeout(rec, job, timeout, pool)
         else:
-            self._execute_job(rec, job, settled=None)
+            self._execute_job(rec, job, pool)
 
-    def _execute_job(self, rec: TaskRecord, job: Job,
-                     settled: threading.Event | None = None) -> None:
-        """执行一次任务：engine 调用 + 落库 + 失败计数。
+    def _execute_job(self, rec: TaskRecord, job: Job, pool: str,
+                     deadline: float | None = None) -> None:
+        """在耗时操作之外，按轮次校验任务状态和超时，并原子提交本地结果。"""
+        generation = job.generation if job.generation is not None else rec.generation
 
-        settled：超时路径的"本轮结算"标记。后台线程跑完时若已被置位（超时作废），
-        结果不落库（超时后晚到的结果没有意义）；异常仍记 error_count（确实失败过）。
-        非超时路径（settled=None）行为与旧版完全一致。
-        """
+        def guard(action):
+            with self.registry.locked():
+                if (self._stop_event.is_set()
+                        or (deadline is not None and time.monotonic() >= deadline)
+                        or self.registry.get(job.project_id, job.task_id) is not rec
+                        or rec.generation is not generation or rec.status != TaskStatus.ENABLED):
+                    raise RunCancelled()
+                return action()
+
         try:
-            if rec.kind == TaskKind.ANOMALY:
-                result = self.engine.run_anomaly(rec.task,
-                                                 config_version=job.config_version)
-            else:
-                result = self.engine.run_forecast(rec.task,
-                                                  config_version=job.config_version)
-            if settled is None or not settled.is_set():
-                self.repository.put(rec.project_id, rec.task_id, result)
+            with execution_scope(guard, manual=job.manual):
+                check_active()
+                # 只有实际开始自动重训才解除动态门控，避免扫描时干扰在途手动任务。
+                if pool == "train" and not job.manual and not getattr(rec.task, "run_interval_seconds", 0):
+                    reset = (self.engine.reset_anomaly_due if rec.kind == TaskKind.ANOMALY
+                             else self.engine.reset_forecast_due)
+                    publish(lambda: reset(rec.project_id, rec.task_id))
+                run = self.engine.run_anomaly if rec.kind == TaskKind.ANOMALY else self.engine.run_forecast
+                result = run(rec.task, config_version=job.config_version)
+                publish(lambda: self.repository.put(rec.project_id, rec.task_id, result))
+        except RunCancelled:
+            logger.info("[scheduler] 任务 %s 本轮已失效，停止执行", job.task_id)
         except Exception:
             rec.error_count += 1
             logger.exception("[scheduler] 任务 %s 执行失败（第 %d 次）",
                              rec.task_id, rec.error_count)
-        finally:
-            if settled is not None:
-                settled.set()
 
     def _run_job_with_timeout(self, rec: TaskRecord, job: Job, timeout: float,
                               pool: str) -> None:
-        """给单次任务执行设超时上限：到点丢弃本轮、释放 worker，下个 tick 重试。
+        """到点释放 worker。Python 线程不能强杀，旧线程退出前仍占用该任务的执行位。"""
+        deadline = time.monotonic() + timeout
+        key = _job_key(job.project_id, job.task_id)
 
-        Python 杀不掉正在跑的线程，"超时"不是中断而是弃权：
-          - 起一条 daemon 线程真正执行，worker 主线程 join(timeout) 等待；
-          - 到点没结束 → 置作废标记，本轮不落库，worker 立即接下一个任务；
-          - 后台线程最后自己跑完/失败（内部 gRPC 超时兜底，不会无限挂）。
-        超时不计 error_count：是"这轮没跑完"，不是任务失败（默认任务一定成功的语义）。
-        """
-        settled = threading.Event()
-        bg = threading.Thread(
-            target=self._execute_job, args=(rec, job, settled),
-            name=f"job-{pool}-{job.task_id}", daemon=True)
+        def run():
+            with self._inflight_lock:
+                self._running.add(key)
+            try:
+                self._execute_job(rec, job, pool, deadline)
+            finally:
+                with self._inflight_lock:
+                    self._running.discard(key)
+
+        bg = threading.Thread(target=run, name=f"job-{pool}-{job.task_id}", daemon=True)
         bg.start()
         bg.join(timeout)
-        if settled.is_set():
-            return                                  # 限时内正常完成/失败
-        settled.set()                               # 作废本轮：后台线程到点后不再落库
-        logger.warning("[scheduler] 任务 %s 执行超时（>%.1fs，%s 池），丢弃本轮，下 tick 重试",
-                       job.task_id, timeout, pool)
+        if bg.is_alive():
+            logger.warning("[scheduler] 任务 %s 执行超时（>%.1fs，%s 池），丢弃本轮",
+                           job.task_id, timeout, pool)
 
     # ---- 优雅退出 ----
 

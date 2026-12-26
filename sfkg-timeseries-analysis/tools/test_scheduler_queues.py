@@ -56,8 +56,7 @@ def _ftask(task_id: str) -> pb.ForecastTaskConfig:
 class FakeEngine:
     """假引擎：可控训练/推理耗时 + 真实 ModelStore，验证调度器队列/worker/隔离行为。
 
-    模型 key 与真实引擎一致（{task_id}@v{ver} / {task_id}:{method}@v{ver}），
-    这样 needs_training 判定、缓存命中语义和真实引擎等价。
+    队列测试只模拟版本变化，假模型省略真实引擎的训练配置摘要。
     """
 
     def __init__(self, train_delay: float = 0.0, infer_delay: float = 0.0):
@@ -168,13 +167,13 @@ def test_config_version() -> None:
     ack1 = servicer.SyncForecastTask(
         pb.AnalysisSyncForecastTaskRequest(config_version=1, task=task), None)
     assert ack1.accepted
-    engine.store.save("default::t-ver@v1", object())
+    engine.store.save(engine._forecast_key(task, 1), object())
 
     # 注册 v2 → 版本变：v1 保留（回滚复用）、v2 需重训
     ack2 = servicer.SyncForecastTask(
         pb.AnalysisSyncForecastTaskRequest(config_version=2, task=task), None)
     assert ack2.accepted
-    assert engine.store.get("default::t-ver@v1") is not None, "v1 应保留（回滚秒级复用）"
+    assert engine.store.get(engine._forecast_key(task, 1)) is not None, "v1 应保留（回滚秒级复用）"
     assert engine.needs_training(task, TaskKind.FORECAST, 2) is True, \
         "v2 无模型 → 应重训"
     assert engine.needs_training(task, TaskKind.FORECAST, 1) is False, \
@@ -184,11 +183,11 @@ def test_config_version() -> None:
 
     # keep-2 清理：造 v1/v2/v3，invalidate 保留最近 2
     for v in (1, 2, 3):
-        engine.store.save(f"default::t-ver@v{v}", object())
+        engine.store.save(engine._forecast_key(task, v), object())
     engine.invalidate_task("default", "t-ver", keep_version=3)
-    assert engine.store.get("default::t-ver@v3") is not None
-    assert engine.store.get("default::t-ver@v2") is not None
-    assert engine.store.get("default::t-ver@v1") is None, "更旧版本应清理（磁盘有界）"
+    assert engine.store.get(engine._forecast_key(task, 3)) is not None
+    assert engine.store.get(engine._forecast_key(task, 2)) is not None
+    assert engine.store.get(engine._forecast_key(task, 1)) is None, "更旧版本应清理（磁盘有界）"
     _ok("keep-2：invalidate 保留当前+上一个，清更旧")
 
 
