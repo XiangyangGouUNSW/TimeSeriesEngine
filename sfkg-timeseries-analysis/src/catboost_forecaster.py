@@ -195,37 +195,41 @@ class CatBoostForecaster:
             raise RuntimeError("还没训练，先调用 fit()")
         if steps is None:
             steps = self.prediction_length
+        if steps <= 0:
+            raise ValueError("预测步数必须为正")
         Xw = np.asarray(window_matrix, dtype=np.float32)
-        if Xw.ndim != 2:
-            raise ValueError(f"window_matrix 应为 [context, C]，实际 {Xw.shape}")
+        if Xw.ndim != 2 or not len(Xw) or Xw.shape[1] != len(self.sequence_ids):
+            raise ValueError(f"预测窗口为空或列数与序列不一致，实际形状 {Xw.shape}")
 
-        # ① 连续列预测
-        cont_pred: dict[str, list[float]] = {}
-        if self._continuous_ids and self._patchtst is not None:
+        # 与拟合时保持相同列序。先验证连续协变量，再交给树模型，避免无效输入仍得到有限预测值。
+        n_cont = len(self._continuous_ids)
+        Xs = np.empty((steps, n_cont + len(self._disc_indep_ids)), dtype=np.float32)
+        if self._continuous_ids:
+            if self._patchtst is None:
+                raise RuntimeError("缺少连续协变量预测模型")
             cont_idx = [self.sequence_ids.index(s) for s in self._continuous_ids]
             cont_pred = self._patchtst.forecast(Xw[:, cont_idx], steps=steps)
+            for j, sid in enumerate(self._continuous_ids):
+                if not isinstance(cont_pred, dict) or sid not in cont_pred:
+                    raise ValueError(f"缺少连续协变量 {sid} 的预测结果")
+                with np.errstate(over="ignore"):
+                    values = np.asarray(cont_pred[sid], dtype=np.float32)
+                if values.shape != (steps,) or not np.isfinite(values).all():
+                    raise ValueError(f"连续协变量 {sid} 的预测结果应为 {steps} 个有限数值")
+                Xs[:, j] = values
 
-        # ② 自变量离散列：保持当前值（窗口末有效值）
-        disc_const: dict[str, float] = {}
-        for sid in self._disc_indep_ids:
+        # 离散自变量保持窗口末个有效值，实际的 0 也应保留。
+        for j, sid in enumerate(self._disc_indep_ids, start=n_cont):
             col = Xw[:, self.sequence_ids.index(sid)]
             valid = col[~np.isnan(col)]
-            disc_const[sid] = float(valid[-1]) if len(valid) else 0.0
+            if not len(valid) or not np.isfinite(valid[-1]):
+                raise ValueError(f"离散协变量 {sid} 缺少有效状态")
+            Xs[:, j] = valid[-1]
 
-        # ③ 逐步组特征 [steps, n_feat]（永远二维，避免 CatBoost predict 单行歧义）
-        feat_ids = self._continuous_ids + self._disc_indep_ids
-        Xs = np.zeros((steps, len(feat_ids)), dtype=np.float32)
-        for t in range(steps):
-            for j, sid in enumerate(feat_ids):
-                if sid in self._continuous_ids:
-                    p = cont_pred.get(sid) or [0.0] * steps
-                    Xs[t, j] = p[t] if t < len(p) else 0.0
-                else:
-                    Xs[t, j] = disc_const[sid]
         pred = np.atleast_1d(np.asarray(self._model.predict(Xs), dtype=float))
-        if len(pred) > steps:
-            pred = pred[:steps]
-        return {self.target_sequence_id: [float(v) for v in pred]}
+        if pred.shape != (steps,) or not np.isfinite(pred).all():
+            raise ValueError(f"离散目标 {self.target_sequence_id} 的预测结果应为 {steps} 个有限数值")
+        return {self.target_sequence_id: pred.tolist()}
 
     # ================= 持久化 =================
 

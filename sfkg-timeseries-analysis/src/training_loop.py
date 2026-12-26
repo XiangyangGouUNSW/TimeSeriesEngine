@@ -18,6 +18,13 @@ from project import DEFAULT_PROJECT, normalize_project, scoped_key
 
 logger = logging.getLogger(__name__)
 
+# 版本后可能带知识版本，独立趋势的评分进度另有目标列号。
+_VERSION_SUFFIX = re.compile(r"@v(-?[0-9]+)(?::k[A-Za-z0-9_.-]*)?(?:#(?:[0-9]+|None))?\Z")
+_MODEL_SUFFIX = re.compile(r":[A-Za-z0-9_]+:f[0-9a-f]{16}\Z")
+# 无配置摘要的历史键只允许当时实际写入过的方法后缀，避免把任务 ID 里的冒号当分隔符。
+_LEGACY_METHODS = frozenset({"patchtst", "dlinear", "DISCRETE_OUTLIER", "CAUSAL_PATTERN",
+                             "TREND_SHIFT", "MUTUAL_COUPLING", "HISTORICAL_MATCH"})
+
 
 def model_scope(project_id: str, task_id: str) -> str:
     """为方法名、配置摘要、版本及 .pt.tmp 预留空间，不截断业务标识。"""
@@ -35,27 +42,28 @@ def _version_of(key: str) -> int | None:
     （legacy 未带版本）返回 None。`:k` 后缀是知识版本片段（字符集 [A-Za-z0-9_.-]，
     不含 @/:），锚定到行尾时需把它一并吃掉，否则带知识版本的 key 解析失败。
     """
-    m = re.search(r"@v(\d+)(?::k[A-Za-z0-9_.\-]*)?$", key)
+    m = _VERSION_SUFFIX.search(key)
     return int(m.group(1)) if m else None
 
 
 def _belongs_to_scoped(key: str, project_id: str, task_id: str) -> bool:
-    """key 是否属于该 (project, task)：预测 {scoped}@v{ver} / 异常 {scoped}:{method}@v{ver}。
+    """从末尾拆出完整任务标识，兼容旧版有项目和无项目的模型键。"""
+    version = _VERSION_SUFFIX.search(key)
+    stem = key[:version.start()] if version else key
+    if version and (suffix := _MODEL_SUFFIX.search(stem)):
+        return stem[:suffix.start()] == model_scope(project_id, task_id)
 
-    default 项目额外兼容清理 legacy 无 project 前缀的旧 key（{task_id}@v{ver} 等），
-    保证旧版本升级后仍能清掉历史模型文件。
-    """
-    scoped = scoped_key(project_id, task_id)
-    if (key == scoped
-            or key.startswith(f"{model_scope(project_id, task_id)}:")
-            or key.startswith(f"{scoped}@v")
-            or key.startswith(f"{scoped}:")):
-        return True
-    if normalize_project(project_id) == DEFAULT_PROJECT:
-        return (key == task_id
-                or key.startswith(f"{task_id}@v")
-                or key.startswith(f"{task_id}:"))
-    return False
+    # 只有不带项目、也不是长标识摘要的旧键，才归入 default。
+    if "::" in stem:
+        project, name = stem.split("::", 1)
+    elif re.match(r"~[0-9a-f]{64}(?=:|$)", stem):
+        return False
+    else:
+        project, name = DEFAULT_PROJECT, stem
+    base, sep, method = name.rpartition(":")
+    if sep and method in _LEGACY_METHODS:
+        name = base
+    return project == normalize_project(project_id) and name == task_id
 
 
 class ModelStore:

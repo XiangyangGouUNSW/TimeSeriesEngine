@@ -68,19 +68,28 @@ class AnomalyDelivery:
                 logger.exception("[engine] 任务 %s 上报异常失败，保留待补发", key)
                 ok = False
 
-            def acknowledge(ok=ok):
+            def acknowledge(ok=ok, event=event):
                 with self._lock:
+                    current = self._pending.get(key)
+                    if (current is None or current[0] != version or current[1] is not queue
+                            or not queue or queue[0] is not event):
+                        raise RunCancelled()
                     if ok:
                         queue.popleft()
+                        if not queue:
+                            del self._pending[key]
                         self._stats["anomaly_ok"] += 1
                     else:
                         queue.rotate(-1)
                         self._stats["anomaly_fail"] += 1
 
-            publish(acknowledge)
             if ok:
+                # RPC 在途时可能停用或超时。先确认已送达的原队首，再阻止失效轮次继续。
+                acknowledge()
+                check_active()
                 sent += 1
             else:
+                publish(acknowledge)
                 failed += 1
                 if failed >= _MAX_FAILURES_PER_ROUND:
                     break  # 未尝试的事件仍在队列中，下轮优先补发

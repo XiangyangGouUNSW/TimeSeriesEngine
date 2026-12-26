@@ -54,7 +54,7 @@ from historical_matcher import HistoricalEvent, HistoricalEventMatcher
 from patchtst_forecaster import PatchTSTForecaster
 from project import scoped_key
 from task_registry import TaskKind
-from training_loop import ModelStore, model_scope
+from training_loop import ModelStore, _belongs_to_scoped, model_scope
 
 logger = logging.getLogger(__name__)
 
@@ -693,20 +693,18 @@ class AnalysisEngine:
         """清理任务旧版本模型（保留最近 2 版，见 ModelStore.invalidate_task）。
 
         keep_version=None 全删（任务删除）。顺带 prune _train_locks，
-        防其随版本数缓慢增长。复合键前缀只清本 project 的任务，不误伤他项目。
+        防其随版本数缓慢增长。模型、评分进度和训练锁使用相同的任务归属判断。
         """
         self.store.invalidate_task(project_id, task_id, keep_version)
-        prefix = model_scope(project_id, task_id)
         self._delivery.clear(scoped_key(project_id, task_id))
         with self._anomaly_due_lock:
             for key in list(self._anomaly_watermarks):
-                if key.startswith(f"{prefix}:"):
+                if _belongs_to_scoped(key, project_id, task_id):
                     self._anomaly_watermarks.pop(key)
         self.reset_anomaly_due(project_id, task_id)
         self.reset_forecast_due(project_id, task_id)
         with self._train_locks_lock:
-            stale = [k for k in self._train_locks
-                     if k.startswith(f"{prefix}:") or k.startswith(f"{prefix}@v")]
+            stale = [k for k in self._train_locks if _belongs_to_scoped(k, project_id, task_id)]
             for k in stale:
                 self._train_locks.pop(k, None)
 
