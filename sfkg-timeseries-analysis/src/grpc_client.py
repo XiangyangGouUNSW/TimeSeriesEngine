@@ -20,7 +20,8 @@ from pathlib import Path
 import grpc
 from typing import Any, Callable
 
-from core_client import CoreDataClient, exclusive_history_end, raw_points_to_aligned
+from core_client import (CoreDataClient, coarsest_interval_ms, exclusive_history_end,
+                         raw_points_to_aligned)
 from data_types import RawValue, SequenceDataScale, HistoricalDataChunk, AlignedWindow
 
 # 让生成的 stub 可以直接 import（flat 方式，避免生成代码的绝对 import 出问题）
@@ -53,8 +54,6 @@ class GrpcCoreDataClient(CoreDataClient):
         )
         self._stub = pb_grpc.TimeseriesCoreServiceStub(channel)
         self._timeout = timeout_seconds
-        self._bucket_cache: dict = {}   # (project_id, frozenset(sequence_ids)) -> 采样周期 ms
-        # 缓存键带 project：不同项目可对同名序列有不同采样周期，串了会污染对齐输入。
 
     # ---- 工具 ----
 
@@ -169,13 +168,16 @@ class GrpcCoreDataClient(CoreDataClient):
         P 不做对齐。window_query 让 C 先读自己的热窗口再对齐；返回统一时间轴的
         AlignedWindowData，这里只转成模型要的矩阵（行=时间，列=sequence_ids）。
         行数由 C 的窗口和 bucket_interval 决定，引擎按模型需要取尾部。
-        bucket_interval_ms 缺省时从历史概览推断采样周期（取最粗的），并缓存。
+        bucket_interval_ms 缺省时按本轮历史概览推断采样周期（取最粗的）。
         """
-        # 只缓存桶宽。每轮按原始观测范围识别停更列，不能复用旧的末点时间。
+        # 同一份概览同时用于推断桶宽和识别停更列。
         scales = self.get_sequence_data_scale(sequence_ids, project_id=project_id)
         if not any(s.point_count for s in scales):
             return AlignedWindow([], sequence_ids, [])
         if bucket_interval_ms is None:
+            # 冷启动或设备重置后，每列最多一个点，尚不能估计采样间隔。
+            if all(s.point_count < 2 for s in scales):
+                return AlignedWindow([], sequence_ids, [])
             bucket_interval_ms = self._infer_bucket_interval(sequence_ids, project_id, scales)
             if bucket_interval_ms is None:
                 raise CoreDataException("推断不出采样间隔，无法对齐实时窗口")
@@ -204,26 +206,10 @@ class GrpcCoreDataClient(CoreDataClient):
 
     def _infer_bucket_interval(self, sequence_ids: list[str], project_id: str = "",
                                scales: list[SequenceDataScale] | None = None) -> int | None:
-        """从历史概览推断采样周期（平均间隔，取最粗的），并缓存。
-
-        缓存键 (project_id, frozenset(sequence_ids))：不同项目对同名序列可有
-        不同采样周期，跨项目复用缓存会拿到错误的桶宽。
-        """
-        key = (project_id, frozenset(sequence_ids))
-        if key in self._bucket_cache:
-            return self._bucket_cache[key]
-        intervals = []
+        """按项目当前概览重估。首批样本不足或重新接入后，不沿用之前的桶宽。"""
         if scales is None:
             scales = self.get_sequence_data_scale(sequence_ids, project_id=project_id)
-        for s in scales:
-            if (s.point_count > 1 and s.start_time_ms is not None
-                    and s.end_time_ms is not None and s.end_time_ms > s.start_time_ms):
-                intervals.append((s.end_time_ms - s.start_time_ms) / (s.point_count - 1))
-        if not intervals:
-            return None
-        bucket = max(1, int(max(intervals)))
-        self._bucket_cache[key] = bucket
-        return bucket
+        return coarsest_interval_ms(scales)
 
     def _aligned_to_window(self, aligned: pb.AlignedWindowData, sequence_ids: list[str],
                            scales: list[SequenceDataScale], bucket_ms: int) -> AlignedWindow:

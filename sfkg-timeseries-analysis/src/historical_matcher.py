@@ -170,23 +170,22 @@ class HistoricalEventMatcher:
             return []                                  # 列数对不上，语义不匹配
         matches = self._match(window)
         matches.sort(key=lambda m: m[1], reverse=True) # 相似度降序，取 top-K
-        return [self._to_finding(e, z, i)
-                for e, z, i in matches[:self.top_k]]
+        return [self._to_finding(*match) for match in matches[:self.top_k]]
 
-    def _match(self, window: np.ndarray) -> list[tuple[HistoricalEvent, float, int]]:
-        """占位匹配核心：返回 [(事件, 相似度 z, 最大偏差点 index), ...]。
+    def _match(self, window: np.ndarray) -> list[tuple[HistoricalEvent, float, int, int]]:
+        """占位匹配核心：返回 [(事件, 相似度 z, 最大偏差点 index, 对应列), ...]。
 
         后续实现方向（技术方案 [58]）：积累足够已确认事件标签后，训练窗口形状
         编码器/前兆编码器，把"当前窗口"与"确认事件前的窗口"做语义相似匹配。
         """
         seq_index = {sid: i for i, sid in enumerate(self.sequence_ids)}
-        out: list[tuple[HistoricalEvent, float, int]] = []
+        out: list[tuple[HistoricalEvent, float, int, int]] = []
         for ev in self.index.all():
             involved = [seq_index[s] for s in ev.sequence_ids if s in seq_index]
             if not involved:
                 continue                                # 事件序列不在当前任务 → 不匹配
             # 窗口内事件涉及序列的最大 z-score（相对该列自身均值/标准差）
-            best_i, best_z = 0, 0.0
+            best_i, best_z, best_col = 0, 0.0, involved[0]
             for c in involved:
                 col = window[:, c]
                 sd = float(np.std(col))
@@ -195,16 +194,17 @@ class HistoricalEventMatcher:
                 zs = np.abs(col - np.mean(col)) / sd
                 i = int(np.argmax(zs))
                 if float(zs[i]) > best_z:
-                    best_z, best_i = float(zs[i]), i
+                    best_z, best_i, best_col = float(zs[i]), i, c
             if best_z >= self.min_deviation_z:
-                out.append((ev, best_z, best_i))
+                out.append((ev, best_z, best_i, best_col))
         return out
 
     @staticmethod
-    def _to_finding(ev: HistoricalEvent, z: float, i: int) -> dict:
+    def _to_finding(ev: HistoricalEvent, z: float, i: int, column: int) -> dict:
         seqs = ",".join(ev.sequence_ids) or "-"
         return {
             "anomaly_type": "HISTORICAL_MATCH",
+            "related_indices": (column,),
             "severity": ev.severity or "MEDIUM",
             "description": (f"当前窗口与已确认历史事件 {ev.event_id} 相似"
                             f"（事件类型 {ev.event_type or '-'}，序列 {seqs}，"

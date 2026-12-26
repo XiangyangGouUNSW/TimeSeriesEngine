@@ -96,10 +96,16 @@ class DbscanAnomalyModel(AnomalyModel):
         if self._normal_points is None or len(self._normal_points) == 0:
             return findings
         for i, point in enumerate(window):
-            dist = float(np.min(np.linalg.norm(self._normal_points - point, axis=1)))
+            distances = np.linalg.norm(self._normal_points - point, axis=1)
+            nearest = int(np.argmin(distances))
+            dist = float(distances[nearest])
             if dist > self.eps:
+                # 欧氏距离由这些列共同贡献，按与最近正常样本的差值从大到小排列。
+                delta = np.abs(self._normal_points[nearest] - point)
+                changed = np.flatnonzero(delta)
                 findings.append({
                     "anomaly_type": "DISCRETE_OUTLIER",
+                    "related_indices": changed[np.argsort(-delta[changed], kind="stable")].tolist(),
                     "severity": "MEDIUM",
                     "description": f"点 {i} 离群（距最近正常点 {dist:.2f} > {self.eps}）",
                     "score": dist,
@@ -472,6 +478,14 @@ class GcadAnomalyModel(AnomalyModel):
     def _deviation_scores(self, A_sparse: np.ndarray) -> np.ndarray:
         return self._deviation_components(A_sparse)[0]
 
+    def _alarm_details(self, Sc, St, dev, k):
+        """解释分数时使用与报警相同的采样点和居中平滑范围。"""
+        if self.sma_window <= 1:
+            return Sc[k], St[k], dev[k]
+        span = slice(k - 1, k + 2)
+        return (Sc[span].mean(dtype=float), St[span].mean(dtype=float),
+                dev[span].mean(axis=0, dtype=float))
+
     def _deviation_on(self, X: np.ndarray):
         """对已标准化的数据 X[T,N] 算滑窗稀疏图 → 返回 (S, Sc, St, dev)。
 
@@ -703,11 +717,18 @@ class GcadAnomalyModel(AnomalyModel):
         for t, s in enumerate(scores, start):
             if s > self._threshold:
                 k = t - self.tau
-                i, j = np.unravel_index(np.argmax(dev[k]), dev[k].shape)
+                sc, st, edges = self._alarm_details(Sc, St, dev, k)
+                # 多条边的平滑偏差相同时，优先保留中心点的最大偏离边。
+                peak = np.argmax(edges)
+                center = np.argmax(dev[k])
+                if edges.flat[center] == edges.flat[peak]:
+                    peak = center
+                i, j = np.unravel_index(peak, edges.shape)
                 findings.append({
                     "anomaly_type": "CAUSAL_PATTERN",
+                    "related_indices": (int(i), int(j)),
                     "severity": "MEDIUM",
-                    "description": (f"点{t} 因果图偏离 Sc={Sc[k]:.2f} St={St[k]:.2f}"
+                    "description": (f"点{t} 因果图偏离 Sc={sc:.2f} St={st:.2f}"
                                     f"（最大偏离边 列{i}→列{j}）"),
                     "score": float(s),
                     "index": t,
@@ -877,9 +898,19 @@ class TrendShiftAnomalyModel(AnomalyModel):
         self._baseline_std = float(np.std(y) + 1e-8)
         # 正常窗口斜率分布（历史段的每个窗口做线性拟合）
         w = max(2, min(self.window, n - 1))
-        slopes = [self._window_slope(y[t - w:t]) for t in range(w, n)]
         self._w = w
-        if slopes:
+        if n > w:
+            # 与逐点 _window_slope 的历史范围和中心化公式相同。滑窗使用视图，
+            # 分批运算，避免多目标首训时每个点单独创建时间向量。
+            windows = np.lib.stride_tricks.sliding_window_view(y[:-1], w)
+            dt = np.arange(w, dtype=float) - (w - 1) / 2
+            denom = np.dot(dt, dt)
+            slopes = np.empty(len(windows))
+            batch = max(1, 1_000_000 // w)  # 每批中心化临时矩阵约 8 MB 以内
+            for i in range(0, len(windows), batch):
+                block = windows[i:i + batch]
+                centered = block - block.mean(axis=1, keepdims=True)
+                slopes[i:i + batch] = np.einsum("ij,j->i", centered, dt) / denom
             self._slope_mean = float(np.mean(slopes))
             self._slope_std = float(np.std(slopes) + 1e-8)
         else:
@@ -922,12 +953,38 @@ class TrendShiftAnomalyModel(AnomalyModel):
             if parts:
                 findings.append({
                     "anomaly_type": "TREND_SHIFT",
+                    "related_indices": (idx,),
                     "severity": "MEDIUM",
                     "description": f"点{i} " + "；".join(parts),
                     "score": float(max(abs(z_level), abs(z_slope), abs(z_diff))),
                     "index": i,
                 })
         return findings
+
+
+class _TrendTargets(AnomalyModel):
+    """多个目标各自标定基线，共享采样时间轴和滑动进度。"""
+
+    def __init__(self, models: list[TrendShiftAnomalyModel]):
+        self.models = models
+
+    @property
+    def fitted(self) -> bool:
+        return all(model.fitted for model in self.models)
+
+    def score_bounds(self, n: int) -> tuple[int, int]:
+        # 各列使用相同的历史行数和窗口配置。
+        return self.models[0].score_bounds(n)
+
+    def fit(self, history: np.ndarray) -> None:
+        history = np.asarray(history, dtype=float)
+        for model in self.models:
+            model.fit(history)
+
+    def detect(self, window: np.ndarray) -> list[dict]:
+        window = np.asarray(window, dtype=float)
+        hits = [hit for model in self.models for hit in model.detect(window)]
+        return sorted(hits, key=lambda hit: hit["index"])
 
 
 class MutualCouplingModel(AnomalyModel):
@@ -1066,15 +1123,17 @@ class MutualCouplingModel(AnomalyModel):
                 if s <= th:
                     continue
                 k = t - deep.tau
-                dab, dba = dev[k, 0, 1], dev[k, 1, 0]
+                sc, st, edges = deep._alarm_details(Sc, St, dev, k)
+                dab, dba = edges[0, 1], edges[1, 0]
                 if dab >= dba:
                     direction = f"列{a}→列{b} 偏离更大（dev_ab={dab:.2f} vs dev_ba={dba:.2f}）"
                 else:
                     direction = f"列{b}→列{a} 偏离更大（dev_ba={dba:.2f} vs dev_ab={dab:.2f}）"
                 findings.append({
                     "anomaly_type": "MUTUAL_COUPLING", "severity": "MEDIUM",
+                    "related_indices": (a, b),
                     "description": (f"点{t} 耦合方向偏离：{direction}"
-                                    f"；因果图 Sc={Sc[k]:.2f} St={St[k]:.2f}"),
+                                    f"；因果图 Sc={sc:.2f} St={st:.2f}"),
                     "score": float(s), "index": t,
                 })
         return findings
@@ -1119,13 +1178,19 @@ def build_anomaly_model(method: str, **kwargs) -> AnomalyModel | None:
             relations_prior=kwargs.get("relations_prior"),
         )
     if method == "TREND_SHIFT":
-        return TrendShiftAnomalyModel(
+        targets = kwargs.get("target_indices")
+        if targets is None:
+            targets = [kwargs.get("target_index")]
+        if not targets:
+            return None
+        models = [TrendShiftAnomalyModel(
             window=kwargs.get("window", 10),
             level_limit=kwargs.get("level_limit", 3.0),
             slope_std_mult=kwargs.get("slope_std_mult", 3.0),
             diff_std_mult=kwargs.get("diff_std_mult", 4.0),
-            target_index=kwargs.get("target_index"),
-        )
+            target_index=idx,
+        ) for idx in targets]
+        return models[0] if len(models) == 1 else _TrendTargets(models)
     if method == "MUTUAL_COUPLING":
         # MUTUAL_COUPLING 不需要先验（target_index=None），corr_threshold 过滤掉
         gcad = dict(kwargs.get("gcad") or {})

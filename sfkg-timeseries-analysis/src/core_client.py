@@ -19,6 +19,7 @@ C 端 proto 就绪后要做的事：
 from __future__ import annotations
 
 import csv
+from collections.abc import Iterable
 from datetime import datetime, timezone
 
 from data_types import (
@@ -87,6 +88,19 @@ def parse_utc_ms(text: str) -> int:
 def exclusive_history_end(last_time_ms: int) -> int:
     """概览记录末点时刻，历史查询使用右开边界，并受 int64 上限约束。"""
     return min(last_time_ms + 1, (1 << 63) - 1)
+
+
+def coarsest_interval_ms(scales: Iterable[SequenceDataScale]) -> int | None:
+    """按当前概览取最粗的平均采样间隔。四舍五入，避免端点轻微波动使整毫秒向下跳。"""
+    bucket = None
+    for s in scales:
+        if ((s.point_count or 0) <= 1 or s.start_time_ms is None
+                or s.end_time_ms is None or s.end_time_ms <= s.start_time_ms):
+            continue
+        gaps = s.point_count - 1
+        interval = (s.end_time_ms - s.start_time_ms + gaps // 2) // gaps
+        bucket = max(bucket or 1, interval)
+    return bucket
 
 
 def raw_points_to_aligned(

@@ -126,9 +126,9 @@ class CatBoostForecaster:
     # ================= 训练 =================
 
     def fit(self, history_matrix: np.ndarray) -> None:
-        """history_matrix: [T, C] 历史（行=时间，列=sequence_ids，engine 已 _clean_matrix）。
+        """history_matrix: [T, C] 历史，特征已清洗，目标列保留原始缺失位置。
 
-        连续列喂内部 PatchTST（连续特征来源）；CatBoost 训练集 = 每行当前工况
+        连续列按完整时间轴训练内部 PatchTST。CatBoost 只使用有真实目标值的行，以当前工况
         （连续列值 + 自变量离散列值）→ 目标列值。因变量取值与历史结果无关（[56]），
         只用当前工况，无 lag。
         """
@@ -163,7 +163,7 @@ class CatBoostForecaster:
         feat_idx = [self.sequence_ids.index(s) for s in feat_ids]
         X = Xm[:, feat_idx]
         y = Xm[:, self.target_idx]
-        keep = ~np.isnan(y)          # 兜底：丢弃目标缺失行
+        keep = np.isfinite(y)
         X, y = X[keep], y[keep]
         if len(X) == 0:
             raise ValueError("因变量离散序列无可训练样本（目标列全缺失）")
