@@ -64,11 +64,15 @@ public class GraphApiClient {
     }
 
     public Optional<Entity> findEntityByDeviceKey(String graphId, String key) {
-        // GBuilder stores device identifiers as RDF properties. Match literal values, never a regex.
+        // Only an empty result permits legacy lookup. Ambiguity or a failed detail check must stop binding.
         String value = literal(key);
-        String filter = "{ ?entity <" + NS + "property/deviceKey> " + value + " . } UNION "
-                + "{ ?entity <" + NS + "property/deviceCode> " + value + " . }\n";
-        return findEntity(graphId, filter, null, key);
+        return findEntity(graphId, deviceFilter("prop_", value), null, key)
+                .or(() -> findEntity(graphId, deviceFilter("property/", value), null, key));
+    }
+
+    private static String deviceFilter(String prefix, String value) {
+        return "{ ?entity <" + NS + prefix + "deviceKey> " + value + " . } UNION "
+                + "{ ?entity <" + NS + prefix + "deviceCode> " + value + " . }\n";
     }
 
     private Optional<Entity> findEntity(String graphId, String filter, String name, String deviceKey) {

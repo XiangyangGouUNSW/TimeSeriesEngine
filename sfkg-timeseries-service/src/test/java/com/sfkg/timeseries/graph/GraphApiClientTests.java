@@ -26,6 +26,7 @@ class GraphApiClientTests {
     private HttpServer server;
     private GraphApiClient client;
     private final AtomicReference<String> response = new AtomicReference<>();
+    private final AtomicReference<String> firstQueryResponse = new AtomicReference<>();
     private final AtomicReference<JsonNode> request = new AtomicReference<>();
     private final AtomicReference<String> auth = new AtomicReference<>();
     private final AtomicReference<String> scene = new AtomicReference<>();
@@ -44,7 +45,9 @@ class GraphApiClientTests {
             else request.set(json.readTree(exchange.getRequestBody().readAllBytes()));
             try { Thread.sleep(delay.get()); }
             catch (InterruptedException e) { Thread.currentThread().interrupt(); }
-            byte[] body = (get ? detail.get() : response.get()).getBytes(StandardCharsets.UTF_8);
+            String payload = get ? detail.get() : firstQueryResponse.getAndSet(null);
+            if (payload == null) payload = response.get();
+            byte[] body = payload.getBytes(StandardCharsets.UTF_8);
             exchange.getResponseHeaders().set("Content-Type", "application/json");
             exchange.sendResponseHeaders(200, body.length);
             exchange.getResponseBody().write(body);
@@ -96,9 +99,25 @@ class GraphApiClientTests {
             mockEntity("pump", Map.of(property, key));
             assertEquals("pump", client.findEntityByDeviceKey("g1", key).orElseThrow().name());
             String query = request.get().path("query").asText();
-            assertTrue(query.contains("property/" + property + "> " + json.writeValueAsString(key)));
+            assertTrue(query.contains("prop_" + property + "> " + json.writeValueAsString(key)));
+            assertFalse(query.contains("property/"));
             assertFalse(query.contains("REGEX") || query.contains("properties_json"));
             assertThrows(BusinessException.class, () -> client.findEntityByDeviceKey("g1", "another"));
+            assertFalse(request.get().path("query").asText().contains("property/"));
+        }
+    }
+
+    @Test
+    void onlyEmptyDeviceLookupFallsBackToLegacyPredicates() throws Exception {
+        String key = "sensor\"03";
+        for (String property : List.of("deviceKey", "deviceCode")) {
+            mockEntity("old pump", Map.of(property, key));
+            firstQueryResponse.set("{\"code\":0,\"data\":{\"rows\":[]}}");
+            assertEquals("old pump", client.findEntityByDeviceKey("g1", key).orElseThrow().name());
+            String query = request.get().path("query").asText();
+            assertTrue(query.contains("property/" + property + "> " + json.writeValueAsString(key)));
+            firstQueryResponse.set("{\"code\":0,\"data\":{\"rows\":[{},{}]}}");
+            assertThrows(BusinessException.class, () -> client.findEntityByDeviceKey("g1", key));
         }
     }
 
