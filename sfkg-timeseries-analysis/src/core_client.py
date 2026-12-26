@@ -84,6 +84,11 @@ def parse_utc_ms(text: str) -> int:
     return int(dt.timestamp() * 1000)
 
 
+def exclusive_history_end(last_time_ms: int) -> int:
+    """概览记录末点时刻，历史查询使用右开边界，并受 int64 上限约束。"""
+    return min(last_time_ms + 1, (1 << 63) - 1)
+
+
 def raw_points_to_aligned(
     points: list[tuple[int, str, RawValue]],
     sequence_ids: list[str],
@@ -230,7 +235,10 @@ class MockCoreDataClient(CoreDataClient):
         if start_time_ms is None or end_time_ms is None:
             ov = self.query_history_overview(sequence_ids)
             start_time_ms = start_time_ms if start_time_ms is not None else ov.first_time_ms
-            end_time_ms = end_time_ms if end_time_ms is not None else ov.last_time_ms
+            if end_time_ms is None and ov.last_time_ms is not None:
+                end_time_ms = exclusive_history_end(ov.last_time_ms)
+        if start_time_ms is None or end_time_ms is None:
+            return HistoricalDataChunk([], sequence_ids, [])
         points = self.query_history_data(sequence_ids, start_time_ms, end_time_ms)
         timestamps, rows = raw_points_to_aligned(points, sequence_ids)
         return HistoricalDataChunk(

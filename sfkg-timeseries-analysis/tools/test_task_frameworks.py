@@ -112,7 +112,7 @@ def _parse_engine():
                             config={"inference": {"window_size": 100}})
     seen = []
     # 2026-08-13 起 _run_anomaly_models 返回 (findings, step_ms)，stub 同步
-    engine._run_anomaly_models = lambda t, mm, cv=0: seen.append(list(mm)) or ([], 0)
+    engine._run_anomaly_models = lambda t, mm, cv=0, **kwargs: seen.append(list(mm)) or ([], 0)
     return engine, seen
 
 

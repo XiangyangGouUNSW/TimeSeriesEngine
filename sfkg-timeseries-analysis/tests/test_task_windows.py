@@ -81,12 +81,14 @@ class TaskWindows(unittest.TestCase):
     def test_forecast_model_and_warning_curve(self):
         task = pb.ForecastTaskConfig(task_id="f", project_id="p", model_key="DLinear",
                                      target_sequence_ids=["s"], forecast_horizon_steps=2)
+        task.semantic_context.constraint_ids.append("c")
         self.core.get_sequence_data_scale.return_value = [SequenceDataScale("s", 40, 10, 50)]
         self.core.get_history.return_value = HistoricalDataChunk(
             list(range(10, 50)), ["s"], [[float(i)] for i in range(40)])
         self.core.get_aligned_real_time_window.return_value = AlignedWindow(
             list(range(50, 58)), ["s"], [[float(i)] for i in range(8)])
-        self.core.check_constraints.return_value = False, [core_pb.ConstraintViolation(constraint_id="c")]
+        self.core.check_constraints.return_value = False, [
+            core_pb.ConstraintViolation(constraint_id="c", anchor_time=59)]
         result = self.engine.run_forecast(task)
         self.assertEqual(result.status, pb.ANALYSIS_STATUS_SUCCESS, result.message)
         self.assertEqual(result.model_version, "dlinear")

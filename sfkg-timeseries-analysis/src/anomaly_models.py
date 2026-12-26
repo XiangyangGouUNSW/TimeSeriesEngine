@@ -70,6 +70,13 @@ class DbscanAnomalyModel(AnomalyModel):
         self.min_samples = min_samples
         self._normal_points: np.ndarray | None = None
 
+    @property
+    def fitted(self) -> bool:
+        return self._normal_points is not None and len(self._normal_points) > 0
+
+    def score_bounds(self, n: int) -> tuple[int, int]:
+        return 0, n
+
     def fit(self, history: np.ndarray) -> None:
         history = np.asarray(history, dtype=float)
         if history.ndim == 1:
@@ -108,6 +115,13 @@ def _sma3(arr: np.ndarray) -> np.ndarray:
     （窗口分数序列的长度从 n 变 n-2）。
     """
     return np.convolve(arr, np.ones(3) / 3.0, mode="valid")
+
+
+def _gcad_score_bounds(n: int, tau: int, sma_window: int) -> tuple[int, int]:
+    """返回可与标定阈值比较的零基采样区间，三点居中平滑时两端各留一点。"""
+    margin = 1 if sma_window > 1 else 0
+    start, stop = tau + margin, n - margin
+    return (start, stop) if start < stop else (0, 0)
 
 
 class _RevIN(torch.nn.Module):
@@ -474,6 +488,8 @@ class GcadAnomalyModel(AnomalyModel):
 
     def fit(self, history: np.ndarray) -> None:
         _require_torch()
+        self.fitted = False
+        self._epochs_run = 0
         history = np.asarray(history, dtype=np.float32)
         if history.ndim == 1:
             history = history.reshape(-1, 1)
@@ -481,7 +497,6 @@ class GcadAnomalyModel(AnomalyModel):
         self._n_seq = n_seq
         # 数据不足：静默不训练（engine 据此不落盘、下轮重试），不 raise
         if n_seq == 0 or n_time < self.tau + 2:
-            self.fitted = False
             return
         if self.target_index is None and n_seq == 1:
             self.target_index = 0
@@ -496,7 +511,6 @@ class GcadAnomalyModel(AnomalyModel):
         # 学不出有意义的因果图 → 静默不训练（engine 据此不落盘、数据增长后自动重训）。
         # 必须放在建窗口之前：n_train <= tau 时 np.stack 空列表会抛 ValueError。
         if n_train - self.tau < max(8, 4 * self.tau):
-            self.fitted = False
             return
         mu = history[:n_train].mean(axis=0).astype(np.float32)
         std = history[:n_train].std(axis=0).astype(np.float32) + 1e-8
@@ -524,6 +538,10 @@ class GcadAnomalyModel(AnomalyModel):
             idx = rng.choice(nwin, self.max_train_windows, replace=False)
             train_windows, train_ys = train_windows[idx], train_ys[idx]
             nwin = len(train_windows)
+        # drop_last 会丢弃不完整的批次，封顶后也必须至少能执行一次参数更新。
+        n_full = nwin // self.batch_size
+        if n_full == 0:
+            return
 
         # 训练 TSMixerRevIN（论文协议：MSE、每 epoch 洗牌、batch 整批 drop_last、
         # 验证段早停 patience 轮、回滚最优 checkpoint；train_budget_s=0 关闭预算，
@@ -537,12 +555,10 @@ class GcadAnomalyModel(AnomalyModel):
         if val_windows is not None and len(val_windows):
             vt = torch.tensor(val_windows, device=self._device)
             vy = torch.tensor(val_ys, device=self._device)
-        n_full = nwin // self.batch_size            # drop_last：洗牌后整批之外的余数不参与
         n_val_full = (len(val_windows) // self.batch_size) if has_val else 0
         best_loss = float("inf")
         best_state = None
         patience_left = self.patience
-        self._epochs_run = 0                        # 观测：实际训练轮数（早停/预算截断后）
         t0 = time.monotonic()
         for epoch in range(1, self.epochs + 1):
             if self.train_budget_s > 0 and time.monotonic() - t0 > self.train_budget_s:
@@ -585,6 +601,8 @@ class GcadAnomalyModel(AnomalyModel):
             self._epochs_run = epoch
             if patience_left <= 0 or epoch >= self.epochs:
                 break
+        if self._epochs_run == 0:  # 首轮前就耗尽预算或未配置任何训练轮次
+            return
         if best_state is not None:
             model.load_state_dict(best_state)
         model.eval()
@@ -595,19 +613,13 @@ class GcadAnomalyModel(AnomalyModel):
         # 官方 test.py save_train_mean_causal：训练 DataLoader（RandomSampler 洗牌后
         # 序列）按批（batch_size 连续窗，drop_last 尾部块弃）逐批 random.random()≤p
         # 整块采样、首块强制；工厂固定 seed 复刻同分布语义（洗牌 + 批级 + 首块
-        # 强制 + 尾部块弃），生产可复现。数据不足一个批（官方 drop_last 下为 0 批、
-        # 无采样窗口）退回逐窗采样兜底。
+        # 强制 + 尾部块弃），生产可复现。
         perm = rng.permutation(nwin)
-        n_blocks = nwin // self.batch_size
-        if n_blocks == 0:
-            draw = rng.random(nwin) < self.p
-            idx_norm = perm[np.nonzero(draw)[0]]
-        else:
-            draw = rng.random(n_blocks) < self.p
-            draw[0] = True                               # 官方 first_tag 首批判入
-            mask = np.zeros(nwin, dtype=bool)
-            mask[:n_blocks * self.batch_size] = np.repeat(draw, self.batch_size)
-            idx_norm = perm[np.nonzero(mask)[0]]
+        draw = rng.random(n_full) < self.p
+        draw[0] = True                                   # 官方 first_tag 首批判入
+        mask = np.zeros(nwin, dtype=bool)
+        mask[:n_full * self.batch_size] = np.repeat(draw, self.batch_size)
+        idx_norm = perm[np.nonzero(mask)[0]]
         if self.n_norm_samples > 0 and len(idx_norm) > self.n_norm_samples:
             idx_norm = idx_norm[:self.n_norm_samples]
         if len(idx_norm) < max(4, self.tau):            # 兜底：p 采样太少则取前 n 窗
@@ -651,10 +663,16 @@ class GcadAnomalyModel(AnomalyModel):
         # 论文 SMA-3：分数序列三点平滑后再取阈值（官方 simple_moving_average 同构，
         # 中心对齐、头尾各丢 1 窗）。
         S_th = _sma3(S_score) if self.sma_window > 1 else S_score
+        if not np.isfinite(S_th).all():
+            raise ValueError("GCAD 阈值标定分数包含非有限值")
         self._threshold = float(np.quantile(S_th, self.score_quantile))
         self._S_score = S_th    # 阈值分序列（评测扫描复用：分位阈值曲线）
         self._val_S = S_score   # 验证段原始窗口分数（评测复验/调阈复用）
         self.fitted = True
+
+    def score_bounds(self, n: int) -> tuple[int, int]:
+        """长度为 n 的输入中可评分的采样点 [start, stop)，不包含右端点。"""
+        return _gcad_score_bounds(n, self.tau, self.sma_window)
 
     def detect(self, window: np.ndarray) -> list[dict]:
         _require_torch()
@@ -665,9 +683,10 @@ class GcadAnomalyModel(AnomalyModel):
         if window.ndim == 1:
             window = window.reshape(-1, 1)
         n_time, n_seq = window.shape
-        # 严格大于 tau：滑窗 range(tau, n_time) 至少产出 1 个窗口；n_time == tau 时
-        # np.stack([]) 会抛 ValueError（边界 off-by-one）。
-        if n_time <= self.tau or n_seq != self._n_seq:
+        start, stop = self.score_bounds(n_time)
+        if n_seq != self._n_seq:
+            raise ValueError("GCAD 遥测序列数与训练模型不匹配")
+        if start == stop:
             return findings
         X = (window - self._norm_mean) / self._norm_std
         windows = np.stack([X[t - self.tau:t] for t in range(self.tau, n_time)])
@@ -678,12 +697,12 @@ class GcadAnomalyModel(AnomalyModel):
         dev = np.abs(A_sparse - self._A_norm) / (self._A_norm + self.eps)
         # 论文 SMA-3：smoothed[m]=mean(S[m:m+3]) ↔ 窗口 m+1 ↔ 点 m+1+tau（官方
         # simple_moving_average 同构：中心对齐、头尾各丢 1 窗）。
-        scored = ([(m + 1, s) for m, s in enumerate(_sma3(S))]
-                  if self.sma_window > 1 and len(S) >= self.sma_window
-                  else [(k, S[k]) for k in range(len(S))])
-        for k, s in scored:
+        scores = _sma3(S) if self.sma_window > 1 else S
+        if not np.isfinite(scores).all() or not np.isfinite(self._threshold):
+            raise ValueError("GCAD 分数或阈值包含非有限值")
+        for t, s in enumerate(scores, start):
             if s > self._threshold:
-                t = k + self.tau
+                k = t - self.tau
                 i, j = np.unravel_index(np.argmax(dev[k]), dev[k].shape)
                 findings.append({
                     "anomaly_type": "CAUSAL_PATTERN",
@@ -818,6 +837,13 @@ class TrendShiftAnomalyModel(AnomalyModel):
         self._diff_mean: float = 0.0
         self._diff_std: float = 1e-8
         self._w: int = 2
+
+    @property
+    def fitted(self) -> bool:
+        return self._baseline_mean is not None
+
+    def score_bounds(self, n: int) -> tuple[int, int]:
+        return min(self._w, n), n
 
     def _target_col(self, matrix: np.ndarray) -> int:
         n_seq = matrix.shape[1]
@@ -1005,6 +1031,12 @@ class MutualCouplingModel(AnomalyModel):
                 self._fit_pair(history, a, b)
         self.fitted = bool(self._deep)
 
+    def score_bounds(self, n: int) -> tuple[int, int]:
+        """互耦对共用同一评分配置，恢复模型时以内部 GCAD 的参数为准。"""
+        if self._deep:
+            return next(iter(self._deep.values())).score_bounds(n)
+        return _gcad_score_bounds(n, self.tau, self.sma_window)
+
     def detect(self, window: np.ndarray) -> list[dict]:
         findings = []
         if not self.fitted:
@@ -1013,28 +1045,27 @@ class MutualCouplingModel(AnomalyModel):
         if window.ndim == 1:
             window = window.reshape(-1, 1)
         n_time, n_seq = window.shape
+        start, stop = self.score_bounds(n_time)
+        if start == stop:
+            return findings
         for (a, b), deep in self._deep.items():
             if max(a, b) >= n_seq:
-                continue
+                raise ValueError("互耦检测序列与训练模型不匹配")
             sub = np.asarray(window[:, [a, b]], dtype=np.float32)
             X = (sub - deep._norm_mean) / deep._norm_std
-            # 严格大于 tau（同 GcadAnomalyModel.detect：len == tau 时 _deviation_on 的
-            # np.stack 空列表会崩）。
-            if len(X) <= deep.tau:
-                continue
             # 门控 = 全图因果偏离分数 S（验证段阈值，稳健；SMA-3 同 CAUSAL_PATTERN
             # 对齐——阈值来自平滑后验证分数，detect 侧同样平滑再比）；
             # 方向 = dev_ab vs dev_ba 相对归因（单边 dev 对近零边病态——Ā≈0 时
             # |Ã-Ā|/(Ā+ε) 爆炸，不能做绝对阈值）。
             S, Sc, St, dev = deep._deviation_on(X)     # dev[B,2,2]
             th = deep._threshold
-            scored = ([(m + 1, s) for m, s in enumerate(_sma3(S))]
-                      if deep.sma_window > 1 and len(S) >= deep.sma_window
-                      else [(k, S[k]) for k in range(len(S))])
-            for k, s in scored:
+            scores = _sma3(S) if deep.sma_window > 1 else S
+            if not np.isfinite(scores).all() or not np.isfinite(th):
+                raise ValueError("互耦检测分数或阈值包含非有限值")
+            for t, s in enumerate(scores, start):
                 if s <= th:
                     continue
-                t = k + deep.tau
+                k = t - deep.tau
                 dab, dba = dev[k, 0, 1], dev[k, 1, 0]
                 if dab >= dba:
                     direction = f"列{a}→列{b} 偏离更大（dev_ab={dab:.2f} vs dev_ba={dba:.2f}）"

@@ -12,6 +12,7 @@
 from __future__ import annotations
 
 import logging
+import math
 import sys
 import time
 from pathlib import Path
@@ -19,7 +20,7 @@ from pathlib import Path
 import grpc
 from typing import Any, Callable
 
-from core_client import CoreDataClient, raw_points_to_aligned
+from core_client import CoreDataClient, exclusive_history_end, raw_points_to_aligned
 from data_types import RawValue, SequenceDataScale, HistoricalDataChunk, AlignedWindow
 
 # 让生成的 stub 可以直接 import（flat 方式，避免生成代码的绝对 import 出问题）
@@ -58,7 +59,10 @@ class GrpcCoreDataClient(CoreDataClient):
     # ---- 工具 ----
 
     def _check(self, response: Any) -> None:
-        """检查 operation.code；不是 OK 就抛异常。"""
+        """对齐缺少前导观测时，Core 仍返回可用的部分数据。其他 RPC 仍须成功。"""
+        if (isinstance(response, pb.AlignWindowDataResponse)
+                and response.operation.code == pb.OPERATION_CODE_PARTIAL_SUCCESS):
+            return
         if response.operation.code != pb.OPERATION_CODE_OK:
             raise CoreDataException(
                 f"Core 返回 {pb.OperationCode.Name(response.operation.code)}: "
@@ -106,8 +110,8 @@ class GrpcCoreDataClient(CoreDataClient):
             result.append(SequenceDataScale(
                 sequence_id=sid,
                 point_count=s.point_count if s else 0,
-                start_time_ms=s.first_time if s else None,
-                end_time_ms=s.last_time if s else None,
+                start_time_ms=s.first_time if s and s.HasField("first_time") else None,
+                end_time_ms=s.last_time if s and s.HasField("last_time") else None,
             ))
         return result
 
@@ -119,22 +123,28 @@ class GrpcCoreDataClient(CoreDataClient):
         project_id: str = "",
     ) -> HistoricalDataChunk:
         # C 的 queryHistoryData 必须给时间范围；没给就用 overview 补全
+        scales = None
         if start_time_ms is None or end_time_ms is None:
             scales = self.get_sequence_data_scale(sequence_ids,
                                                   project_id=project_id)
             starts = [s.start_time_ms for s in scales if s.start_time_ms is not None]
             ends = [s.end_time_ms for s in scales if s.end_time_ms is not None]
             start_time_ms = start_time_ms if start_time_ms is not None else (min(starts) if starts else None)
-            end_time_ms = end_time_ms if end_time_ms is not None else (max(ends) if ends else None)
+            if end_time_ms is None and ends:
+                end_time_ms = exclusive_history_end(max(ends))
         if start_time_ms is None or end_time_ms is None:
             raise CoreDataException("查询不到数据范围，无法拉历史")
 
+        # Core 按 granularity 对每列取每桶 LAST，保留原始类型，不填充缺失桶。
+        # 只有单点等无法推断周期的情况仍允许读取原始历史。
+        bucket = self._infer_bucket_interval(sequence_ids, project_id, scales)
         resp = self._call(
             self._stub.queryHistoryData,
             pb.QueryHistoryDataRequest(
                 sequence_ids=sequence_ids,
                 start_time=start_time_ms,
                 end_time=end_time_ms,
+                granularity=bucket,
                 project_id=project_id,
             ),
         )
@@ -161,16 +171,22 @@ class GrpcCoreDataClient(CoreDataClient):
         行数由 C 的窗口和 bucket_interval 决定，引擎按模型需要取尾部。
         bucket_interval_ms 缺省时从历史概览推断采样周期（取最粗的），并缓存。
         """
+        # 只缓存桶宽。每轮按原始观测范围识别停更列，不能复用旧的末点时间。
+        scales = self.get_sequence_data_scale(sequence_ids, project_id=project_id)
+        if not any(s.point_count for s in scales):
+            return AlignedWindow([], sequence_ids, [])
         if bucket_interval_ms is None:
-            bucket_interval_ms = self._infer_bucket_interval(sequence_ids,
-                                                             project_id=project_id)
+            bucket_interval_ms = self._infer_bucket_interval(sequence_ids, project_id, scales)
+            if bucket_interval_ms is None:
+                raise CoreDataException("推断不出采样间隔，无法对齐实时窗口")
         config = pb.AlignmentConfig(
             bucket_interval=bucket_interval_ms,
             sequences=[
                 pb.SequenceAlignmentConfig(
                     sequence_id=sid,
                     aggregation=pb.BUCKET_AGGREGATION_LAST,
-                    fill_method=pb.GAP_FILL_METHOD_LINEAR,
+                    # 与训练入口的前值填充一致，避免离散值被插成小数。
+                    fill_method=pb.GAP_FILL_METHOD_PREVIOUS,
                 )
                 for sid in sequence_ids
             ],
@@ -184,10 +200,10 @@ class GrpcCoreDataClient(CoreDataClient):
                 project_id=project_id,
             ),
         )
-        return self._aligned_to_window(resp.aligned_data, sequence_ids)
+        return self._aligned_to_window(resp.aligned_data, sequence_ids, scales, bucket_interval_ms)
 
-    def _infer_bucket_interval(self, sequence_ids: list[str],
-                               project_id: str = "") -> int:
+    def _infer_bucket_interval(self, sequence_ids: list[str], project_id: str = "",
+                               scales: list[SequenceDataScale] | None = None) -> int | None:
         """从历史概览推断采样周期（平均间隔，取最粗的），并缓存。
 
         缓存键 (project_id, frozenset(sequence_ids))：不同项目对同名序列可有
@@ -197,37 +213,60 @@ class GrpcCoreDataClient(CoreDataClient):
         if key in self._bucket_cache:
             return self._bucket_cache[key]
         intervals = []
-        for s in self.get_sequence_data_scale(sequence_ids,
-                                              project_id=project_id):
-            if (s.point_count and s.point_count > 1
-                    and s.start_time_ms is not None and s.end_time_ms is not None):
+        if scales is None:
+            scales = self.get_sequence_data_scale(sequence_ids, project_id=project_id)
+        for s in scales:
+            if (s.point_count > 1 and s.start_time_ms is not None
+                    and s.end_time_ms is not None and s.end_time_ms > s.start_time_ms):
                 intervals.append((s.end_time_ms - s.start_time_ms) / (s.point_count - 1))
         if not intervals:
-            raise CoreDataException("推断不出采样间隔，无法对齐实时窗口")
-        bucket = int(max(intervals))
+            return None
+        bucket = max(1, int(max(intervals)))
         self._bucket_cache[key] = bucket
         return bucket
 
-    def _aligned_to_window(
-        self, aligned: pb.AlignedWindowData, sequence_ids: list[str]) -> AlignedWindow:
+    def _aligned_to_window(self, aligned: pb.AlignedWindowData, sequence_ids: list[str],
+                           scales: list[SequenceDataScale], bucket_ms: int) -> AlignedWindow:
         """C 的 AlignedWindowData（统一时间轴）→ AlignedWindow（行=时间，列=序列）。
 
-        对齐已由 C 完成，这里只是把「按时间组织的多值样本」摆成模型要的矩阵。
+        桶时间是左端。只保留与该列实际观测区间相交的桶，避免把两端填充值当成观测。
         """
         timestamps: list[int] = []
         rows: list[list[float]] = []
+        bounds = {s.sequence_id: (s.start_time_ms, s.end_time_ms) for s in scales
+                  if s.point_count and s.start_time_ms is not None and s.end_time_ms is not None}
+        if not bounds:
+            return AlignedWindow([], sequence_ids, [])
+        first = min(start for start, _ in bounds.values())
+        last = max(end for _, end in bounds.values())
         for sample in aligned.samples:
+            if sample.time + bucket_ms <= first or sample.time > last:
+                continue
             by_id = {v.sequence_id: v.value for v in sample.values}
             row = []
             for sid in sequence_ids:
+                span = bounds.get(sid)
+                if span is None or sample.time + bucket_ms <= span[0] or sample.time > span[1]:
+                    row.append(float("nan"))
+                    continue
                 v = by_id.get(sid)
                 kind = v.WhichOneof("kind") if v is not None else None
                 if kind in ("double_value", "int64_value", "bool_value"):
-                    row.append(float(getattr(v, kind)))
+                    row.append(getattr(v, kind))
                 else:
                     row.append(float("nan"))   # string / 缺失值
+            # PREVIOUS 不会向首个真值之前外推。保留公共起点以后的窗口，
+            # 避免新设备注册前的空桶进入模型，被错误补成零。
+            if not rows and not all(math.isfinite(v) for v in row):
+                continue
             timestamps.append(sample.time)
             rows.append(row)
+        # Core 的分桶起点跟随整个项目的热窗口移动。仅在末桶确实包含
+        # 本任务末次观测时，用该时刻定位时间轴，避免其他设备更新触发重复评分。
+        if timestamps and timestamps[-1] <= last < timestamps[-1] + bucket_ms:
+            offset = last - timestamps[-1]
+            if offset:
+                timestamps = [t + offset for t in timestamps]
         return AlignedWindow(
             timestamps_ms=timestamps,
             sequence_ids=sequence_ids,

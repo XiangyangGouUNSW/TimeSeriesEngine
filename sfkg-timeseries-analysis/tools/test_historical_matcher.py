@@ -131,6 +131,7 @@ class FakeCore:
     def get_aligned_real_time_window(self, seq_ids, project_id=""):
         return SimpleNamespace(
             timestamps_ms=list(range(100)),
+            sequence_ids=list(seq_ids),
             values=[[float(v)] for v in self._win[:, 0]])
 
     def get_history(self, seq_ids, end_time_ms=None, project_id=""):

@@ -2,8 +2,8 @@
 
 异常链路：methods 决定检测类型（KNOWN_METHODS 过滤，空 → DEFAULT_METHODS），
 训练用历史、检测用 C 对齐后的实时窗口，逐点写 S 异常事件（不聚合）。
-预测链路：数据推断路由目标类型（连续→PatchTST / 因变量离散→CatBoost /
-自变量离散→保持当前值），实时窗口预测未来，包成 AlignedWindowData 调 C
+预测链路：数据推断路由目标类型（连续→DLinear 或 PatchTST / 因变量离散→CatBoost /
+自变量离散→保持当前值），实时窗口预测未来。有约束时包成 WindowData 调 C
 checkConstraints，违规写 S 预警。
 模型复用 ModelStore（内存+磁盘，config_version 进 key 失效重训，loader 按
 model_type 分发）。训练只走历史，推理只走实时窗口（对齐归属 C）。
@@ -16,6 +16,8 @@ import re
 import sys
 import threading
 import time
+from bisect import bisect_right
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Callable
 
@@ -39,8 +41,8 @@ from catboost_forecaster import (
     ConstantForecaster,
     UnsupportedTargetError,
 )
-from core_client import CoreDataClient
-from data_types import HistoricalDataChunk, SequenceDataScale
+from core_client import CoreDataClient, exclusive_history_end
+from data_types import AlignedWindow, HistoricalDataChunk, SequenceDataScale
 from grpc_client import CoreDataException, CoreDataUnavailable
 from dlinear_forecaster import DLinearForecaster
 from historical_matcher import HistoricalEvent, HistoricalEventMatcher
@@ -101,6 +103,26 @@ def _coerce_float(value: Any, default: float) -> float:
         raise ValueError(f"配置数值非法（应为数字）：{value!r}") from None
 
 
+class _DataNotReady(Exception):
+    """没有足够的有效观测可供本轮训练或推理。"""
+
+
+@dataclass
+class _Progress:
+    """上次检测成功的输入终点，及下一次评分所需的历史和待平滑点。"""
+    latest: int
+    step_ms: int
+    times: list[int]
+    rows: list[list[float]]
+
+
+@dataclass
+class _DetectionRound:
+    max_advance: int
+    pending: list[str] = field(default_factory=list)
+    failures: list[str] = field(default_factory=list)
+
+
 class _SlideNotAdvanced(Exception):
     """窗口最新时间推进不足 slide_step_ms，本轮检测跳过（不是失败）。
 
@@ -130,9 +152,8 @@ class AnalysisEngine:
             "anomaly_ok": 0, "anomaly_fail": 0, "anomaly_cap": 0,
             "forecast_ok": 0, "forecast_fail": 0,
         }
-        # per-task 窗口水位 {scoped_key: 上次处理的窗口最新时间 ms}。
-        # slide_step_ms 节流靠它判定"窗口推进了多少新数据"（防同一窗口重复检测）。
-        self._anomaly_watermarks: dict[str, int] = {}
+        # 各方法独立记录进度。模型版本变化后不能复用旧模型的上下文。
+        self._anomaly_watermarks: dict[str, _Progress] = {}
         # 预测任务动态运行间隔（负责人 08-13 定）：{scoped_key: 下次预测到期 epoch ms}。
         # 每次成功预测轮按 interval_ms = horizon × interval_percent × step_ms 排下一次
         # （step_ms = 实时窗口相邻时间戳差，frequency = 1/step_ms，即「步数 × 百分比 ÷
@@ -215,17 +236,22 @@ class AnalysisEngine:
                     task, pb.ANALYSIS_STATUS_DATA_NOT_READY,
                     f"实时窗口时间戳不足 2 个（当前 {len(times)} 个），无法推算预测步长")
             step_ms = times[-1] - times[-2]
-            if step_ms <= 0:                  # 时间戳非严格升序 → 无法推算未来
+            if any(b <= a for a, b in zip(times, times[1:])):
                 return self._forecast_result(
                     task, pb.ANALYSIS_STATUS_INVALID_REQUEST,
-                    f"实时窗口时间戳非升序（相邻差 {step_ms}ms），无法预测")
-            matrix = self._clean_matrix(np.array(window.values[-ctx:], dtype=np.float32))
+                    "实时窗口时间戳未严格递增，无法预测")
+            if window.sequence_ids != all_ids or len(window.values) != len(window.timestamps_ms):
+                raise _DataNotReady("实时窗口与请求的时间、序列不匹配")
+            matrix = self._model_input(window.values[-ctx:], all_ids, len(times), realtime=True)
             horizon = task.forecast_horizon_steps or _coerce_int(
                 self.cfg.get("inference", {}).get("horizon_steps"), 72)
             _t = time.perf_counter()
             pred_map = model.forecast(matrix, steps=horizon)
             pred_ms = (time.perf_counter() - _t) * 1e3
             preds = pred_map[target]
+            if len(preds) != horizon or not np.isfinite(preds).all():
+                return self._forecast_result(task, pb.ANALYSIS_STATUS_FAILED,
+                                             "预测值数量与预测步数不符或包含非有限值")
             last_ts = times[-1]
             out_ts = [last_ts + step_ms * (i + 1) for i in range(horizon)]
             # 未来时间戳溢出 int64 → 无法表达，直接判失败
@@ -237,66 +263,26 @@ class AnalysisEngine:
             self._record_forecast_due(task.project_id, task.task_id, now, horizon, step_ms)
             logger.info(f"[engine] ③预测 {target} 未来 {horizon} 步，前 3 个值 {[round(v,2) for v in preds[:3]]}")
 
-            # ④ 调 C 约束检查（把预测值包成 AlignedWindowData 传给 C）
-            constraint_ids = list(task.semantic_context.constraint_ids)
-            rule_set_instances = list(task.semantic_context.rule_set_instances)
-            logger.info("[engine] 任务 %s 收到的 rule_set_instances=%s legacy_constraint_ids=%s",
-                        task.task_id, rule_set_instances, constraint_ids)
-            window = self._build_window(target, out_ts, preds)
+            # ④ 预测已完成。没有规则或 Core 核查失败时，仍返回曲线并标明风险未核查。
             _t = time.perf_counter()
-            # analysis proto 的 ForecastRuleSetInstanceRef 与 core proto 的
-            # RuleSetInstanceRef 形状相同但类不同——转成 core 类型再给 C。
-            core_refs = [cpb.RuleSetInstanceRef(
-                rule_set_id=r.rule_set_id, rule_instance_id=r.rule_instance_id)
-                for r in rule_set_instances]
-            satisfied, violations = self.core.check_constraints(
-                constraint_ids, window_data=window,
-                project_id=task.project_id,
-                rule_set_instances=core_refs)
+            violations, check_note = self._check_forecast_risks(task, target, out_ts, preds)
             check_ms = (time.perf_counter() - _t) * 1e3
-            logger.info(f"[engine] ④调 C 约束检查：satisfied={satisfied}，违规 {len(violations)} 条")
-
-            # ⑤ 有风险 → 调 S 写预警
-            warn_note = ""
-            if not satisfied and violations:
-                ok = self.sender.send_event(
-                    task_id=task.task_id,
-                    project_id=task.project_id,
-                    event_type=pb.ANOMALY_EVENT_TYPE_WARNING,
-                    event_time_ms=out_ts[0],
-                    sequence_ids=[target],
-                    values=preds,
-                    forecast_times_ms=out_ts,
-                    detection_window=pb.TimeRange(start_time_ms=out_ts[0], end_time_ms=out_ts[-1]),
-                    trigger_basis="预测违反约束：" + ", ".join(dict.fromkeys(
-                        v.constraint_id for v in violations)),
-                    # S 端 ForecastTaskConfig 无 warning_rule 字段（只有 AnomalyTaskConfig
-                    # 有），预测预警固定默认 MEDIUM。异常事件才映射任务等级名。
-                    severity=pb.SEVERITY_MEDIUM,
-                    source=pb.ANOMALY_SOURCE_FORECAST,
-                    rule_set_id=(rule_set_instances[0].rule_set_id
-                                 if rule_set_instances else ""),
-                    rule_instance_id=(rule_set_instances[0].rule_instance_id
-                                      if rule_set_instances else ""),
-                )
-                # 失败不重试（失败语义拍板），只计数可观测（事件写入峰值保护）
-                if ok:
-                    self._event_stats["forecast_ok"] += 1
-                else:
-                    self._event_stats["forecast_fail"] += 1
-                    warn_note = "；写 S 预警失败"
-                    self._log_event_stats()
-                logger.info(f"[engine] ⑤调 S 写预警：{'成功' if ok else '失败（S 未起/连不上）'}")
+            # ⑤ 每轮仍只上报一条预警，逐条违规证据保留在查询结果中。
+            if violations and not self._send_forecast_warning(task, target, out_ts, preds, violations):
+                check_note += "；写 S 预警失败"
 
             round_ms = (time.perf_counter() - t0) * 1e3
             logger.info("[engine] 预测任务 %s 完成：总 %.1fms（训练 %.1fms / 取窗口 "
                         "%.1fms / 预测 %.1fms / 约束检查 %.1fms）",
                         task.task_id, round_ms, train_ms, fetch_ms, pred_ms, check_ms)
             return self._forecast_result(task, pb.ANALYSIS_STATUS_SUCCESS,
-                                         f"预测完成（{horizon} 步，违规 {len(violations)} 条）{warn_note}",
+                                         f"预测完成（{horizon} 步，{check_note}）",
                                          out_ts, [target], preds,
+                                         violations=violations,
                                          model_version=getattr(model, "model_type",
                                                                "patchtst-shell-v1"))
+        except _DataNotReady as e:
+            return self._forecast_result(task, pb.ANALYSIS_STATUS_DATA_NOT_READY, str(e))
         except UnsupportedTargetError as e:
             logger.info(f"[engine] 预测不支持：{e}")
             return self._forecast_result(task, pb.ANALYSIS_STATUS_NOT_IMPLEMENTED, str(e))
@@ -359,7 +345,8 @@ class AnalysisEngine:
             self._anomaly_hot.pop(key, None)
 
     def _record_anomaly_due(self, project_id: str, task_id: str, now_ms: int,
-                            n_findings: int, step_ms: int) -> None:
+                            n_findings: int, step_ms: int, *,
+                            max_advance: int | None = None, window_size: int | None = None) -> None:
         """按「检测窗口 × 百分比」排下一次异常检测（与预测同构）。
 
         interval_ms = window_size × recheck_fraction × step_ms（一次检测吃一个窗口）：
@@ -390,7 +377,11 @@ class AnalysisEngine:
                 fraction = self._anomaly_recheck_fraction_hot
         else:
             fraction = self._anomaly_recheck_fraction_normal
-        interval_ms = int(self._window_size * fraction * step_ms)
+        # 正常间隔不能超过一次能新评分的点数；热状态仍按原窗口比例调度。
+        advance = (window_size or self._window_size) * fraction
+        if max_advance is not None:
+            advance = min(advance, max_advance)
+        interval_ms = int(advance * step_ms)
         with self._anomaly_due_lock:
             self._anomaly_due[key] = now_ms + interval_ms
 
@@ -483,7 +474,7 @@ class AnalysisEngine:
 
     def _get_or_train_forecaster(
             self, task: pb.ForecastTaskConfig, all_ids: list[str],
-            scales: list[SequenceDataScale],
+            scales: dict[str, SequenceDataScale],
             config_version: int = 0
     ) -> (PatchTSTForecaster | DLinearForecaster | CatBoostForecaster
           | ConstantForecaster):
@@ -523,7 +514,7 @@ class AnalysisEngine:
             if not starts or not ends:
                 raise CoreDataException("查询不到数据范围，无法训练")
             start_ms = min(starts)
-            end_ms = max(ends)
+            end_ms = exclusive_history_end(max(ends))
             start_ms = self._cap_train_start(start_ms, end_ms, scales)
             chunk = self.core.get_history(all_ids, start_time_ms=start_ms,
                                           end_time_ms=end_ms,
@@ -538,7 +529,7 @@ class AnalysisEngine:
                     f"序列 {offender} 为标签类离散（字符串），暂不支持预测")
             target = task.target_sequence_ids[0]
             target_kind = col_kinds.get(target, "continuous")
-            history = self._clean_matrix(np.array(chunk.values, dtype=np.float32))
+            history = self._model_input(chunk.values, all_ids, len(chunk.timestamps_ms))
             logger.info("[engine] ②训练预测模型：%d 行 × %d 列，目标 %s=%s",
                         len(history), len(all_ids), target, target_kind)
 
@@ -618,9 +609,14 @@ class AnalysisEngine:
         防其随版本数缓慢增长。复合键前缀只清本 project 的任务，不误伤他项目。
         """
         self.store.invalidate_task(project_id, task_id, keep_version)
-        self._anomaly_watermarks.pop(scoped_key(project_id, task_id), None)
+        prefix = scoped_key(project_id, task_id)
+        with self._anomaly_due_lock:
+            for key in list(self._anomaly_watermarks):
+                if key.startswith(f"{prefix}:"):
+                    self._anomaly_watermarks.pop(key)
+        self.reset_anomaly_due(project_id, task_id)
+        self.reset_forecast_due(project_id, task_id)
         with self._train_locks_lock:
-            prefix = scoped_key(project_id, task_id)
             stale = [k for k in self._train_locks
                      if k.startswith(f"{prefix}:") or k.startswith(f"{prefix}@v")]
             for k in stale:
@@ -637,9 +633,17 @@ class AnalysisEngine:
         # 检测类型显式化：methods 决定检什么（异常约束检查已迁 C，P 只做模型方法）。
         # 与 needs_training 同一过滤（KNOWN_METHODS）：保证「needs_training=False →
         # 一定不会走到数据门槛」，纯未知方法/只约束任务永不进训练队列也不查数据规模。
-        methods = list(task.methods) or DEFAULT_METHODS
+        methods = list(dict.fromkeys(task.methods)) or DEFAULT_METHODS
         model_methods = [m for m in methods
                          if m != "CONSTRAINT_CHECK" and m in KNOWN_METHODS]
+        if not model_methods or not task.sequence_ids:
+            only_constraints = methods == ["CONSTRAINT_CHECK"]
+            return pb.AnomalyResult(
+                task_id=task.task_id, run_id=f"run-{now}", generated_at_ms=now,
+                status=(pb.ANALYSIS_STATUS_SUCCESS if only_constraints
+                        else pb.ANALYSIS_STATUS_INVALID_REQUEST),
+                message=("约束检查由 Core 执行，本轮未运行模型" if only_constraints
+                         else "未指定有效的检测方法或序列"))
         logger.info("[engine] 任务 %s 检测类型：methods=%s → 模型=%s",
                     task.task_id, methods, model_methods)
         try:
@@ -652,6 +656,8 @@ class AnalysisEngine:
             detected = []
             run_methods: list[str] = []
             deferred: list[str] = []
+            ws = task.context_length if task.context_length > 0 else self._window_size
+            report = _DetectionRound(ws)
             kv = self._knowledge_version(task)
             if model_methods:
                 if any(not self.store.is_ready(
@@ -704,8 +710,8 @@ class AnalysisEngine:
                 # ② 模型检测（模式偏离异常；无模型方法则跳过）。
                 #    推理输入 = 实时窗口对齐矩阵（见 _run_anomaly_models ③）；训练才用历史。
                 detected, step_ms = self._run_anomaly_models(
-                    task, run_methods, config_version,
-                    **({"training_matrix": training_matrix} if training_matrix is not None else {}))
+                    task, run_methods, config_version, training_matrix=training_matrix,
+                    report=report)
                 for f in detected:
                     finding = pb.AnomalyFinding(
                         anomaly_type=f["anomaly_type"],
@@ -718,8 +724,10 @@ class AnalysisEngine:
                         finding.detected_time_ms = f["time"]
                     findings.append(finding)
                 # 本轮真实跑了检测 → 按「检测窗口 × 百分比」排下一次（有异常→热节奏盯住）
-                self._record_anomaly_due(task.project_id, task.task_id, now,
-                                         len(findings), step_ms)
+                if not report.failures:
+                    self._record_anomaly_due(task.project_id, task.task_id, now,
+                                             len(findings), step_ms,
+                                             max_advance=report.max_advance, window_size=ws)
 
             # ③ 逐点写异常（老师确认 08-10）：一个异常点一个事件，不聚合。
             #    每个点用自己的时间戳（模型取 index→窗口时间，兜底 now）。
@@ -732,7 +740,9 @@ class AnalysisEngine:
                 if i >= cap:
                     capped += 1
                     continue
-                ts = getattr(f, "detected_time_ms", None) or now
+                ts = detected[i].get("time", now)
+                if ts <= 0:  # Service 只接收正的 epoch 毫秒，保留相对时间回放的兜底。
+                    ts = now
                 ok = self.sender.send_event(
                     task_id=task.task_id,
                     project_id=task.project_id,
@@ -762,6 +772,10 @@ class AnalysisEngine:
 
             note = (f"；推迟：{'；'.join(deferred)}（数据不足，待增长后自动开始）"
                     if deferred else "")
+            if report.pending:
+                note += "；本轮未评分：" + "；".join(report.pending)
+            if report.failures:
+                note += "；检测异常：" + "；".join(report.failures)
             write_note = ""
             if sent_fail or capped:
                 write_note = (f"；写 S 成功 {sent_ok} 条"
@@ -771,11 +785,17 @@ class AnalysisEngine:
             logger.info("[engine] 异常任务 %s 完成：总 %.1fms，检出 %d 条，"
                         "写 S 成功 %d / 失败 %d",
                         task.task_id, round_ms, len(findings), sent_ok, sent_fail)
+            summary = "异常检测未完整执行" if report.failures else "异常检测完成"
             return pb.AnomalyResult(
                 task_id=task.task_id, run_id=f"run-{now}",
-                generated_at_ms=now, status=pb.ANALYSIS_STATUS_SUCCESS,
-                message=f"异常检测完成，发现 {len(findings)} 条{note}{write_note}",
+                generated_at_ms=now, status=(pb.ANALYSIS_STATUS_FAILED if report.failures
+                                             else pb.ANALYSIS_STATUS_SUCCESS),
+                message=f"{summary}，发现 {len(findings)} 条{note}{write_note}",
                 findings=findings, model_version="shell-v1")
+        except _DataNotReady as e:
+            return pb.AnomalyResult(
+                task_id=task.task_id, run_id=f"run-{now}", generated_at_ms=now,
+                status=pb.ANALYSIS_STATUS_DATA_NOT_READY, message=str(e))
         except _SlideNotAdvanced as e:
             # 窗口未推进到 slide 步长：本轮跳过（正常结果，非失败，可查询可观察）。
             # 已 fetch 了窗口、但没真检测——把下次排到 slide 步长之后，避免
@@ -789,7 +809,7 @@ class AnalysisEngine:
             return pb.AnomalyResult(
                 task_id=task.task_id, run_id=f"run-{now}",
                 generated_at_ms=now, status=pb.ANALYSIS_STATUS_SUCCESS,
-                message=f"窗口未推进到 slide_step_ms，本轮跳过（{e}）",
+                message=f"窗口未推进，本轮跳过（{e}）",
                 findings=[], model_version="")
         except CoreDataUnavailable as e:
             logger.info(f"[engine] C 端不可用：{e}")
@@ -886,7 +906,8 @@ class AnalysisEngine:
     def _run_anomaly_models(self, task: pb.AnomalyTaskConfig,
                             model_methods: list[str],
                             config_version: int = 0, *,
-                            training_matrix: np.ndarray | None = None) -> tuple[list[dict], int]:
+                            training_matrix: np.ndarray | None = None,
+                            report: _DetectionRound | None = None) -> tuple[list[dict], int]:
         """按检测类型复用/训练异常模型，检测模式偏离。
 
         返回 (findings, step_ms)：step_ms = 实时窗口相邻时间戳差
@@ -970,64 +991,97 @@ class AnalysisEngine:
         if to_train:
             if training_matrix is None:
                 training_matrix = self._get_history_matrix(task.project_id, seq_ids)
-            history = self._clean_matrix(training_matrix)
+            history = self._model_input(training_matrix, seq_ids, len(training_matrix))
         window = self.core.get_aligned_real_time_window(seq_ids,
                                                         project_id=task.project_id)
-        ws = self._window_size
-        matrix = self._clean_matrix(np.array(window.values[-ws:], dtype=np.float32))
-        times = window.timestamps_ms[-ws:]
-        # 数据步长（每步毫秒数，frequency = 1/step_ms）：给 next_due 动态间隔用。
-        # 取不到（窗口 <2 个时间戳）→ 0，调用方保持立即到期（不节流）。
-        step_ms = 0
-        if len(times) >= 2:
-            step_ms = times[-1] - times[-2]
-
-        # slide_step_ms 节流：窗口最新时间推进不足步长 → 本轮跳过检测。
-        # 防"同一异常窗口在 C 端还没滑走前反复检出、反复写 S"（全貌文档 §11.2 水位去重）。
-        # 首跑无水位 → 照跑并记水位；跳过轮不更新水位（等窗口推进）。
-        slide_ms = int(getattr(task, "slide_step_ms", 0) or 0)
-        if slide_ms > 0 and times:
-            latest = times[-1]
-            wm_key = scoped_key(task.project_id, task.task_id)
-            prev = self._anomaly_watermarks.get(wm_key)
-            if prev is not None and latest - prev < slide_ms:
-                raise _SlideNotAdvanced(
-                    f"窗口最新时间推进 {latest - prev}ms < slide_step_ms={slide_ms}ms")
-            self._anomaly_watermarks[wm_key] = latest
+        ws = task.context_length if task.context_length > 0 else self._window_size
+        report = report or _DetectionRound(ws)
+        times = window.timestamps_ms
+        if not times or len(times) != len(window.values) or window.sequence_ids != seq_ids:
+            raise _DataNotReady("实时窗口为空或与请求的时间、序列不匹配")
+        if any(t2 <= t1 for t1, t2 in zip(times, times[1:])):
+            raise _DataNotReady("实时窗口时间戳未严格递增")
+        step_ms = times[-1] - times[-2] if len(times) >= 2 else 0
 
         # ④ 逐模型训练/检测：单模型异常不影响其他模型
+        completed = 0
         for method, model in ready.items():
+            key = self._anomaly_key(task, method, config_version, kv)
+            previous = self._anomaly_watermarks.get(key)
+            incremental = hasattr(type(model), "score_bounds")
+            if previous:
+                advance = times[-1] - previous.latest
+                if advance < task.slide_step_ms or (incremental and advance <= 0):
+                    continue
             try:
                 if method in to_train:
                     model.fit(history)
-                    # fitted 守卫：数据不足时模型静默不训练（fitted=False）→ 不落盘，
-                    # 保持 needs_training=True，数据增长后自动重训。否则会持久化一个空模型、
-                    # is_ready=True，永远不重训、detect 恒空（历史 bug，见 GCAD 计划）。
-                    if not getattr(model, "fitted", True):
-                        logger.info("[engine] 模型 %s 数据不足未训练，暂不落盘（等数据增长）",
-                                    method)
-                        continue
-                    self.store.save(
-                        self._anomaly_key(task, method, config_version, kv),
-                        model)
-                    logger.info("[engine] 首训异常模型 %s（key=%s）",
-                                method,
-                                self._anomaly_key(task, method, config_version, kv))
-                detected = model.detect(matrix)
-                for f in detected:
-                    idx = f.get("index")
-                    if idx is not None and 0 <= idx < len(times):
-                        f["time"] = times[idx]   # 逐点写：index → 真实时间戳
-                if detected:
-                    logger.info(f"[engine] 模型 {method} 检出 {len(detected)} 条模式偏离")
-                findings += detected
+                if not getattr(model, "fitted", True):
+                    raise _DataNotReady("模型尚未完成训练")
+                if method in to_train:
+                    self.store.save(key, model)
+                detected, progress = self._detect_window(
+                    model, method, window, ws, previous if incremental else None, report)
+                # 所有分段检测成功才推进该方法。其他方法失败时可独立补跑。
+                with self._anomaly_due_lock:
+                    self._anomaly_watermarks[key] = progress
+                completed += 1
+                findings.extend(detected)
+            except _DataNotReady as e:
+                report.pending.append(f"{method}（{e}）")
             except Exception as e:
-                logger.info(f"[engine] 模型 {method} 检测异常：{e}")
-        if times and findings:
-            span = pb.TimeRange(start_time_ms=times[0], end_time_ms=times[-1])
-            for finding in findings:
-                finding["detection_window"] = span
+                logger.exception("[engine] 模型 %s 检测异常", method)
+                report.failures.append(f"{method}（{type(e).__name__}）")
+        if not completed:
+            if report.failures:
+                raise RuntimeError("；".join(report.failures + report.pending))
+            if report.pending:
+                raise _DataNotReady("；".join(report.pending))
+            raise _SlideNotAdvanced(f"无新数据或不足 slide_step_ms={task.slide_step_ms}ms")
         return findings, step_ms
+
+    def _detect_window(self, model, method: str, window: AlignedWindow, ws: int,
+                       previous: _Progress | None,
+                       report: _DetectionRound) -> tuple[list[dict], _Progress]:
+        """保留模型所需的最短上下文，分段覆盖两次调度之间的新增点。"""
+        start, stop = (model.score_bounds(ws) if hasattr(type(model), "score_bounds")
+                       else (0, ws))
+        capacity = stop - start
+        if capacity <= 0:
+            raise _DataNotReady(f"窗口长度 {ws} 不足以评分")
+        # 例：100 点窗口可评分 [71,99)，需保留 71 点历史和 1 个待平滑点。
+        overlap = ws - capacity
+        times, rows = window.timestamps_ms, window.values
+        step = times[-1] - times[-2] if len(times) > 1 else 0
+        if previous:
+            new = bisect_right(times, previous.latest)
+            step = step or previous.step_ms
+            if step and times[new] - previous.latest > step:
+                # 早期数据已退出 Core 热窗口，不能跨缺口拼接出虚假的连续序列。
+                report.failures.append(f"{method} 实时数据不连续，"
+                                       f"{previous.latest} 至 {times[new]} 之间缺少数据")
+                times, rows = times[new:], rows[new:]
+            else:
+                times = previous.times + times[new:]
+                rows = previous.rows + rows[new:]
+        else:
+            times, rows = times[-ws:], rows[-ws:]
+        if len(times) <= overlap:
+            raise _DataNotReady(f"实时窗口仅 {len(times)} 点，至少需要 {overlap + 1} 点")
+        matrix = self._model_input(rows, window.sequence_ids, len(times), realtime=True)
+        report.max_advance = min(report.max_advance, capacity)
+        findings = []
+        for offset in range(0, len(times) - overlap, capacity):
+            segment = times[offset:offset + ws]
+            span = pb.TimeRange(start_time_ms=segment[0], end_time_ms=segment[-1])
+            for finding in model.detect(matrix[offset:offset + ws]):
+                idx = finding["index"]
+                if not start <= idx < len(segment) - (ws - stop):
+                    raise ValueError("异常点索引超出可评分范围")
+                findings.append(dict(finding, time=segment[idx], detection_window=span))
+        progress = _Progress(times[-1], step, times[-overlap:] if overlap else [],
+                             rows[-overlap:] if overlap else [])
+        return findings, progress
 
     def _confirmed_historical_events(self,
                                      task: pb.AnomalyTaskConfig) -> list[HistoricalEvent]:
@@ -1180,9 +1234,10 @@ class AnalysisEngine:
         if not starts or not ends:
             chunk = self.core.get_history(seq_ids, project_id=project_id)
             return self._chunk_to_float_matrix(chunk)
-        start_ms = self._cap_train_start(min(starts), max(ends), scales)
+        end_ms = exclusive_history_end(max(ends))
+        start_ms = self._cap_train_start(min(starts), end_ms, scales)
         chunk = self.core.get_history(seq_ids, start_time_ms=start_ms,
-                                      end_time_ms=max(ends), project_id=project_id)
+                                      end_time_ms=end_ms, project_id=project_id)
         return self._chunk_to_float_matrix(chunk)
 
     @staticmethod
@@ -1230,6 +1285,21 @@ class AnalysisEngine:
 
     # ================= 工具 =================
 
+    @classmethod
+    def _model_input(cls, rows, sequence_ids: list[str], n: int, *,
+                     realtime: bool = False) -> np.ndarray:
+        """只填补局部缺口。窗口为空、列停更或无有效观测时，不推断整列为零。"""
+        matrix = np.asarray(rows, dtype=np.float32)
+        if not n or matrix.shape != (n, len(sequence_ids)):
+            raise _DataNotReady("输入窗口为空或行列数与请求不一致")
+        # 实时尾部缺失表示数据尚未到齐，不能用上一轮缓存的旧值代替本次观测。
+        valid = np.isfinite(matrix[-1]) if realtime else np.isfinite(matrix).any(axis=0)
+        missing = [sid for sid, ok in zip(sequence_ids, valid) if not ok]
+        if missing:
+            where = "最新采样点" if realtime else "历史窗口"
+            raise _DataNotReady(f"{where}无有效数据：{'，'.join(missing)}")
+        return cls._clean_matrix(matrix)
+
     @staticmethod
     def _clean_matrix(matrix: np.ndarray) -> np.ndarray:
         """模型入口 NaN 清洗（P1-5）：逐列前值填充 NaN，仍缺的补 0。
@@ -1247,7 +1317,8 @@ class AnalysisEngine:
             last = np.nan
             for i in range(len(col)):
                 v = col[i]
-                if np.isnan(v):
+                if not np.isfinite(v):
+                    col[i] = np.nan
                     if not np.isnan(last):
                         col[i] = last
                 else:
@@ -1295,17 +1366,81 @@ class AnalysisEngine:
             logger.info("[engine] 未知等级名 %r，severity 用默认", rule)
             return default
 
+    def _check_forecast_risks(
+            self, task: pb.ForecastTaskConfig, target: str,
+            timestamps: list[int], preds: list[float]
+    ) -> tuple[list[cpb.ConstraintViolation], str]:
+        ctx = task.semantic_context
+        if not ctx.constraint_ids and not ctx.rule_set_instances:
+            return [], "未配置约束，风险未核查"
+        refs = [cpb.RuleSetInstanceRef(rule_set_id=r.rule_set_id,
+                                       rule_instance_id=r.rule_instance_id)
+                for r in ctx.rule_set_instances]
+        try:
+            satisfied, violations = self.core.check_constraints(
+                list(ctx.constraint_ids), window_data=self._build_window(target, timestamps, preds),
+                project_id=task.project_id, rule_set_instances=refs)
+        except Exception as exc:
+            logger.warning("[engine] 任务 %s 预测约束检查失败：%s", task.task_id, exc)
+            return [], "约束检查失败，风险未核查"
+        if satisfied == bool(violations):
+            return [], "约束检查结果不一致，风险未核查"
+        return violations, f"违规 {len(violations)} 条"
+
+    def _send_forecast_warning(
+            self, task: pb.ForecastTaskConfig, target: str, timestamps: list[int],
+            preds: list[float], violations: list[cpb.ConstraintViolation]
+    ) -> bool:
+        # Core 只返回约束 ID，多个规则实例时无法据此推断所属实例。
+        refs = task.semantic_context.rule_set_instances
+        # Service 可同时下发旧约束 ID 和实例。Core 在有实例时优先按实例核查。
+        ref = refs[0] if len(refs) == 1 else None
+        first = min((v.anchor_time for v in violations if v.anchor_time > 0), default=None)
+        basis = "预测违反约束：" + ", ".join(dict.fromkeys(v.constraint_id for v in violations))
+        if first is None:
+            basis += "（未提供违规时刻，事件时间取预测区间起点）"
+        try:
+            ok = self.sender is not None and self.sender.send_event(
+                task_id=task.task_id, project_id=task.project_id,
+                event_type=pb.ANOMALY_EVENT_TYPE_WARNING,
+                event_time_ms=first if first is not None else timestamps[0],
+                sequence_ids=[target], values=preds, forecast_times_ms=timestamps,
+                detection_window=pb.TimeRange(start_time_ms=timestamps[0], end_time_ms=timestamps[-1]),
+                trigger_basis=basis, severity=pb.SEVERITY_MEDIUM,
+                source=pb.ANOMALY_SOURCE_FORECAST,
+                rule_set_id=ref.rule_set_id if ref is not None else "",
+                rule_instance_id=ref.rule_instance_id if ref is not None else "")
+        except Exception:
+            logger.exception("[engine] 任务 %s 预警上报失败", task.task_id)
+            ok = False
+        self._event_stats["forecast_ok" if ok else "forecast_fail"] += 1
+        if not ok:
+            self._log_event_stats()
+        return ok
+
     def _forecast_result(self, task: pb.ForecastTaskConfig, status: int,
                          message: str, timestamps: list[int] | None = None,
                          sequence_ids: list[str] | None = None,
                          values: list[float] | None = None,
-                         model_version: str = "patchtst-shell-v1"
+                         model_version: str = "patchtst-shell-v1",
+                         violations: list[cpb.ConstraintViolation] | None = None
                          ) -> pb.ForecastResult:
+        risks = []
+        for violation in violations or []:
+            related = list(dict.fromkeys(t.sequence_id for t in violation.term_values
+                                         if t.sequence_id))
+            risk = pb.RiskFinding(
+                rule_id=violation.constraint_id, severity="MEDIUM",
+                description=f"预测违反约束：{violation.constraint_id}，计算值为 {violation.evaluated_value}",
+                related_sequence_ids=related or sequence_ids or [])
+            if violation.anchor_time > 0:
+                risk.predicted_time_ms = violation.anchor_time
+            risks.append(risk)
         return pb.ForecastResult(
             task_id=task.task_id, run_id=f"run-{int(time.time()*1000)}",
             generated_at_ms=int(time.time()*1000), status=status, message=message,
             timestamps_ms=timestamps or [], sequence_ids=sequence_ids or [],
-            values=values or [], risk_findings=[], model_version=model_version)
+            values=values or [], risk_findings=risks, model_version=model_version)
 
     def _build_window(self, target: str, timestamps: list[int],
                       preds: list[float]) -> cpb.WindowData:
