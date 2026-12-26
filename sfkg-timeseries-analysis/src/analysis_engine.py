@@ -6,7 +6,7 @@
 自变量离散→保持当前值），实时窗口预测未来。有约束时包成 WindowData 调 C
 checkConstraints，违规写 S 预警。
 模型复用 ModelStore（内存+磁盘，按任务版本和训练配置摘要失效重训，loader 按
-model_type 分发）。训练只走历史，推理只走实时窗口（对齐归属 C）。
+model_type 分发）。实时窗口不足时，仅向前补取连续的模型上下文。
 """
 
 from __future__ import annotations
@@ -124,6 +124,8 @@ class _Progress:
     rows: list[list[float]]
     # 历史匹配允许原窗口重查新确认的事件，只保留上次窗口的匹配标识。
     matches: set[tuple[str, int, int, int]] = field(default_factory=set)
+    # 首次评分用过历史补齐的短热窗口，后续调度仍须考虑它能保留多少点。
+    backfilled: bool = False
 
 
 @dataclass
@@ -133,6 +135,8 @@ class _DetectionRound:
     pending: list[str] = field(default_factory=list)
     failures: list[str] = field(default_factory=list)
     progress: dict[str, _Progress] = field(default_factory=dict)
+    # 仅在有不同采样频率时分组。组内列号始终对应任务声明顺序。
+    trend_groups: dict[int | None, list[int]] = field(default_factory=dict)
 
 
 class _SlideNotAdvanced(Exception):
@@ -177,8 +181,7 @@ class AnalysisEngine:
         # 每次成功预测轮按 interval_ms = horizon × interval_percent × step_ms 排下一次
         # （step_ms = 实时窗口相邻时间戳差，frequency = 1/step_ms，即「步数 × 百分比 ÷
         # 频率」）；数据不足/不支持/失败轮不设 → 保持立即到期（默认周期重试）。
-        # 只对预测任务生效，异常任务无 horizon，维持固定周期。多推理 worker 并发写，
-        # 用锁保护。
+        # 仅用于动态预测任务。多推理 worker 并发写，用锁保护。
         self._forecast_due: dict[str, int] = {}
         self._forecast_due_lock = threading.Lock()
         fm = self.cfg.get("forecast_model", {})
@@ -188,7 +191,7 @@ class AnalysisEngine:
         # 一次检测吃一个窗口，所以按"检测窗口的百分比"定间隔：无异常 → 等一整个新窗口
         # （recheck_fraction_normal=1.0）；有异常 → 等 5% 窗口（recheck_fraction_hot=0.05）
         # 盯住事件；连续 hot_confirm_clean_runs 轮无异常 → 回正常节奏（确认恢复防抖动）。
-        # 数据不足/窗口未推进/失败轮不设 → 保持立即到期（默认周期重试）。
+        # 训练数据不足由调度器退避重试；滑步不足时按剩余时间复查。
         self._anomaly_due: dict[str, int] = {}
         self._anomaly_due_lock = threading.Lock()
         self._anomaly_clean_streak: dict[str, int] = {}   # {scoped_key: 热状态中连续无异常轮数}
@@ -238,18 +241,36 @@ class AnalysisEngine:
                                                   config_version)
             train_ms = (time.perf_counter() - _t) * 1e3
 
-            # ③ 取实时窗口（对齐成矩阵）预测未来。训练才用历史，推理一律实时窗口
+            # ③ 预测只使用指定观测区间内的数据。热窗口偏短时补足开头的上下文。
             ctx = self._context_length(task)
             _t = time.perf_counter()
+            duration = task.observation_window_ms
+            options = {}
+            if duration > 0:
+                interval = coarsest_interval_ms(scales.values())
+                # 大跨度请求不让 Core 生成超出模型输入长度的空桶。
+                options["observation_window_ms"] = min(duration, ctx * interval) if interval else duration
             window = self.core.get_aligned_real_time_window(
-                all_ids, project_id=task.project_id)
+                all_ids, project_id=task.project_id, **options)
+            if window.sequence_ids != all_ids or len(window.values) != len(window.timestamps_ms):
+                raise _DataNotReady("实时窗口与请求的时间、序列不匹配")
+            if duration > 0 and window.timestamps_ms:
+                lower = window.timestamps_ms[-1] - duration
+                first = bisect_right(window.timestamps_ms, lower)
+                if first:
+                    window = copy(window)
+                    window.timestamps_ms = window.timestamps_ms[first:]
+                    window.values = window.values[first:]
+            if 0 < len(window.timestamps_ms) < ctx:
+                window = self._extend_context(task.project_id, window, ctx, duration)
             fetch_ms = (time.perf_counter() - _t) * 1e3
             times = window.timestamps_ms[-ctx:]
             # 实时窗口不足（含空窗口）→ 数据未就绪；不得越界 times[-1]/喂模型
             if len(times) < ctx:
                 return self._forecast_result(
                     task, pb.ANALYSIS_STATUS_DATA_NOT_READY,
-                    f"实时窗口不足 context_length={ctx}（当前 {len(times)} 行）")
+                    f"实时窗口不足 context_length={ctx}（当前 {len(times)} 行）"
+                    + (f"，观测时长 {duration} 毫秒" if duration > 0 else ""))
             # 推算步长至少需 2 个时间戳（防御极端配置 context_length=1）
             if len(times) < 2:
                 return self._forecast_result(
@@ -260,8 +281,6 @@ class AnalysisEngine:
                 return self._forecast_result(
                     task, pb.ANALYSIS_STATUS_INVALID_REQUEST,
                     "实时窗口时间戳未严格递增，无法预测")
-            if window.sequence_ids != all_ids or len(window.values) != len(window.timestamps_ms):
-                raise _DataNotReady("实时窗口与请求的时间、序列不匹配")
             matrix = self._model_input(window.values[-ctx:], all_ids, len(times), realtime=True)
             horizon = task.forecast_horizon_steps or _coerce_int(
                 self.cfg.get("inference", {}).get("horizon_steps"), 72)
@@ -472,6 +491,43 @@ class AnalysisEngine:
                 return max(task.minimum_points, 2)
         return max(task.minimum_points, window)
 
+    def _extend_context(self, project_id: str, window: AlignedWindow,
+                        required: int, duration: int = 0) -> AlignedWindow:
+        """只向连续的实时窗口前补足缺少的输入。时间网格或任一列不完整则继续等数据。"""
+        times = window.timestamps_ms
+        missing = required - len(times)
+        if not times or missing <= 0:
+            return window
+        step = getattr(window, "_bucket_ms", 0) or (times[1] - times[0] if len(times) > 1 else 0)
+        if step <= 0 or any(b - a != step for a, b in zip(times, times[1:])):
+            return window
+        first = times[0] - missing * step
+        lower = times[-1] - duration + 1 if duration > 0 else -2**63
+        if first < lower or first < -2**63:
+            return window
+        # 查询截止于第一个实时桶左端，不能把该桶中的观测再算一次。
+        end = times[0] - getattr(window, "_bucket_offset_ms", 0)
+        start = max(lower, end - missing * step, -2**63)
+        check_active()
+        prefix = self.core.get_history(window.sequence_ids, start_time_ms=start,
+                                       end_time_ms=end, project_id=project_id)
+        if (not isinstance(prefix, HistoricalDataChunk) or not prefix.is_last_chunk
+                or prefix.sequence_ids != window.sequence_ids
+                or len(prefix.timestamps_ms) != missing or len(prefix.values) != missing
+                or any(len(row) != len(window.sequence_ids) for row in prefix.values)):
+            return window
+        expected = list(range(first, times[0], step))
+        # 历史分桶时间为 TDengine 的 _wstart，实时桶时间已平移到末次采样的相位。
+        if prefix._granularity_ms is not None:
+            if prefix._granularity_ms != step or prefix.timestamps_ms != [t - t % step for t in expected]:
+                return window
+        elif prefix.timestamps_ms != expected:
+            return window
+        matrix = self._chunk_to_float_matrix(prefix)
+        if matrix.shape != (missing, len(window.sequence_ids)) or not np.isfinite(matrix).all():
+            return window
+        return AlignedWindow(expected + times, window.sequence_ids, prefix.values + window.values)
+
     def _context_length(self, task: pb.ForecastTaskConfig) -> int:
         # ForecastTaskConfig 无 context_length（那是 AnomalyTaskConfig 的），用 getattr 兜底
         ctx = getattr(task, "context_length", None) or 0
@@ -512,10 +568,14 @@ class AnalysisEngine:
         if task.feature_sequence_ids:
             fields.append("catboost")
         config = self.cfg.get("forecast_model", {})
+        params = {k: config[k] for k in fields if k in config}
+        if model == "patchtst" or task.feature_sequence_ids:
+            # 旧模型把分块长度传给了未生效的 patch_size，包括离散因变量的内部预测器。
+            params["patch_length_mapping"] = 1
         return self._model_key(
             task, model, ver, knowledge_version,
             targets=list(task.target_sequence_ids), features=list(task.feature_sequence_ids),
-            params={k: config[k] for k in fields if k in config})
+            params=params)
 
     def _anomaly_key(self, task, method: str, ver: int,
                      knowledge_version: str = "") -> str:
@@ -749,7 +809,7 @@ class AnalysisEngine:
         try:
             # ① 数据门槛（按方法）：各方法有各自的训练数据门槛（config 可调）。
             #    未就绪的方法：数据够 → 本轮训练+检测；不够 → 推迟（不训练不检测），
-            #    等数据增长后自动开始。已就绪的方法只检测、不查数据规模（纯推理）。
+            #    等数据增长后自动开始。已就绪的方法不再拉训练数据。
             #    本轮一个方法都跑不了 → DATA_NOT_READY；能跑一部分 → SUCCESS + 推迟说明。
             #    查 C 数据规模失败 → 走外层 except 报 FAILED（与预测链路一致）。
             training_matrix = None
@@ -759,17 +819,25 @@ class AnalysisEngine:
             ws = task.context_length if task.context_length > 0 else self._window_size
             report = _DetectionRound(ws)
             if model_methods:
+                all_ids = list(task.sequence_ids)
+                scales = None
+                if "TREND_SHIFT" in model_methods and len(all_ids) > 1:
+                    overview = self.core.get_sequence_data_scale(all_ids, project_id=task.project_id)
+                    if isinstance(overview, list):
+                        scales = {s.sequence_id: s for s in overview}
+                        report.trend_groups = self._trend_groups(task, all_ids, scales)
                 if any(not self.store.is_ready(
                         self._anomaly_key(task, m, config_version, kv))
                         for m in model_methods):
-                    all_ids = list(task.sequence_ids)
-                    if task.HasField("history_range"):
+                    if task.HasField("history_range") and not (
+                            report.trend_groups and model_methods == ["TREND_SHIFT"]):
                         training_matrix = self._get_history_matrix(
                             task.project_id, all_ids, task.history_range)
                         counts = dict(zip(all_ids, np.isfinite(training_matrix).sum(axis=0)))
                     else:
-                        scales = {s.sequence_id: s for s in self.core.get_sequence_data_scale(
-                            all_ids, project_id=task.project_id)}
+                        if scales is None:
+                            scales = {s.sequence_id: s for s in self.core.get_sequence_data_scale(
+                                all_ids, project_id=task.project_id)}
                         counts = {sid: scales[sid].point_count if sid in scales else 0 for sid in all_ids}
                     for m in model_methods:
                         if self.store.is_ready(
@@ -790,7 +858,9 @@ class AnalysisEngine:
                         if m == "TREND_SHIFT":
                             # 趋势基线相互独立，具体到每个目标的门槛在取到历史后再查。
                             targets = [all_ids[i] for i in self._trend_targets(task, all_ids)]
-                            enough = any(counts[sid] >= need for sid in targets)
+                            # 多变量历史的粗粒度点数不能用于拒绝高频目标，分组取数后再逐列检查。
+                            enough = any(counts[sid] >= need for sid in targets) or bool(
+                                report.trend_groups and training_matrix is not None)
                         else:
                             targets = all_ids
                             enough = all(counts[sid] >= need for sid in targets)
@@ -807,7 +877,7 @@ class AnalysisEngine:
                     raise _DataNotReady(f"数据不足：{'；'.join(deferred)}（暂不训练不检测）")
 
                 # ② 模型检测（模式偏离异常；无模型方法则跳过）。
-                #    推理输入 = 实时窗口对齐矩阵（见 _run_anomaly_models ③）；训练才用历史。
+                #    以实时窗口为准，首次评分可能需要更早的上下文。
                 detected, step_ms = self._run_anomaly_models(
                     task, run_methods, config_version, training_matrix=training_matrix,
                     report=report)
@@ -915,6 +985,9 @@ class AnalysisEngine:
                 task_id=task.task_id, run_id=f"run-{now}",
                 generated_at_ms=now, status=pb.ANALYSIS_STATUS_FAILED,
                 message=f"异常检测失败：{e}{write_note}", findings=[], model_version="")
+
+    def has_pending_anomaly_events(self, project_id: str, task_id: str) -> bool:
+        return self._delivery.has_pending(scoped_key(project_id, task_id))
 
     def needs_training(self, task: pb.AnomalyTaskConfig | pb.ForecastTaskConfig,
                        kind: TaskKind, config_version: int = 0) -> bool:
@@ -1099,13 +1172,26 @@ class AnalysisEngine:
         # ③ 拉数据：训练用历史矩阵；检测用实时窗口对齐矩阵（统一 [时间×序列]）。
         #    训练点不足会推迟相应方法，Core 查询错误则交给 run_anomaly 处理。
         if to_train:
-            if training_matrix is None:
+            span = task.history_range if task.HasField("history_range") else None
+            if training_matrix is None and not (report.trend_groups and to_train == ["TREND_SHIFT"]):
                 training_matrix = self._get_history_matrix(
-                    task.project_id, seq_ids, task.history_range if task.HasField("history_range") else None)
+                    task.project_id, seq_ids, span)
             if "TREND_SHIFT" in to_train:
                 to_train.remove("TREND_SHIFT")
                 trend = ready["TREND_SHIFT"]
-                trained = self._fit_trend_targets(trend, training_matrix, task, report)
+                if report.trend_groups:
+                    columns = {}
+                    for period, group in report.trend_groups.items():
+                        if period is None:
+                            # 该组尚无可估计周期的观测，Core 无法确定历史范围。
+                            columns.update((col, np.empty((0, 1))) for col in group)
+                            continue
+                        check_active()
+                        data = self._get_history_matrix(task.project_id, [seq_ids[i] for i in group], span)
+                        columns.update((col, data[:, j:j + 1]) for j, col in enumerate(group))
+                else:
+                    columns = {i: training_matrix[:, i:i + 1] for i in self._trend_targets(task, seq_ids)}
+                trained = self._fit_trend_targets(trend, columns, task, report)
                 if trained is None:
                     ready.pop("TREND_SHIFT")
                 elif trained is not trend:
@@ -1125,18 +1211,24 @@ class AnalysisEngine:
                 raise _DataNotReady("；".join(report.pending))
             if any(method in ready for method in to_train):
                 history = self._model_input(training_matrix, seq_ids, len(training_matrix))
-        window = self.core.get_aligned_real_time_window(seq_ids,
-                                                        project_id=task.project_id)
-        full = window._with_prefix if "TREND_SHIFT" in ready else None
-        full = full or window
-        times = full.timestamps_ms
-        if not times or len(times) != len(full.values) or full.sequence_ids != seq_ids:
-            raise _DataNotReady("实时窗口为空或与请求的时间、序列不匹配")
-        intervals = sorted(b - a for a, b in zip(times, times[1:]))
-        if intervals and intervals[0] <= 0:
-            raise _DataNotReady("实时窗口时间戳未严格递增")
-        # C 返回的对齐窗口不含名义采样频率。取间隔的下中位数，避免末尾断档放大调度间隔。
-        step_ms = intervals[(len(intervals) - 1) // 2] if intervals else 0
+        # 联合检测仍用公共时间轴，独立趋势目标按各自采样间隔取数。
+        trend_windows = {}
+        if "TREND_SHIFT" in ready and report.trend_groups:
+            trend = ready["TREND_SHIFT"]
+            fitted = {b.target_index for b in getattr(trend, "models", [trend]) if b.fitted}
+            for period, group in report.trend_groups.items():
+                if fitted.isdisjoint(group):
+                    continue
+                ids = [seq_ids[i] for i in group]
+                if period is None:
+                    part, step = AlignedWindow([], ids, []), 0
+                else:
+                    part, step = self._live_window(task.project_id, ids)
+                for j, col in enumerate(group):
+                    trend_windows[col] = (part._with_prefix or part, j, step)
+        window, step_ms = None, 0
+        if not trend_windows or len(ready) > 1:
+            window, step_ms = self._live_window(task.project_id, seq_ids)
 
         # ④ 逐模型训练/检测：单模型异常不影响其他模型
         completed = 0
@@ -1152,16 +1244,23 @@ class AnalysisEngine:
                 detectors.append((method, key, model, None))
         trend_start = None
         trend_hits = []
+        stalled_step = None
         for method, key, model, col in detectors:
             check_active()
             previous = self._anomaly_watermarks.get(key)
             incremental = hasattr(type(model), "score_bounds")
             method_step = step_ms
             current = window
+            full = window
             if col is not None:
                 if trend_start is None:
                     trend_start = len(findings)
-                current = full._trend_column(col, ws, previous.latest if previous else None)
+                if col in trend_windows:
+                    full, local, method_step = trend_windows[col]
+                else:
+                    full, local = window._with_prefix or window, col
+                current = (full._trend_column(local, ws, previous.latest if previous else None)
+                           if full.timestamps_ms else full)
             times = current.timestamps_ms
             if not times:
                 report.pending.append(f"{method}（无有效实时数据：{'，'.join(current.sequence_ids)}）")
@@ -1174,12 +1273,14 @@ class AnalysisEngine:
                     if task.slide_step_ms > 0:
                         wait = task.slide_step_ms - max(0, advance)
                         report.remaining_ms = min(report.remaining_ms or wait, wait)
+                    elif col in trend_windows and previous.step_ms:
+                        stalled_step = min(stalled_step or previous.step_ms, previous.step_ms)
                     continue
-                if len(intervals) < 2:
+                if len(times) < 3:
                     # 两个新点与上轮水位形成两个相同间隔，才足以确认采样周期变化。
-                    confirmed = len(times) == 2 and times[0] - previous.latest == step_ms
+                    confirmed = len(times) == 2 and times[0] - previous.latest == method_step
                     if not confirmed:
-                        method_step = previous.step_ms or step_ms or advance
+                        method_step = previous.step_ms or method_step or advance
             try:
                 if method in to_train:
                     model.fit(history)
@@ -1189,7 +1290,13 @@ class AnalysisEngine:
                 if method in to_train:
                     self.store.save(key, model)
                 detected, progress = self._detect_window(
-                    model, method, current, ws, previous if incremental else None, report, method_step)
+                    model, method, current, ws, previous if incremental else None, report, method_step,
+                    task.project_id)
+                # 低频设备的热窗口可能短于可评分步数。给调度抖动留一个桶，
+                # 以裁剪增量前的实际窗口为准，避免下一轮到期时新点已被淘汰。
+                available = len(full.timestamps_ms)
+                if incremental and available < ws and (getattr(full, "_bucket_ms", 0) or progress.backfilled):
+                    report.max_advance = min(report.max_advance, max(1, available - 1))
                 if detected is None:  # 断档后的连续新段尚短，保留有效历史等待后续数据
                     report.progress[key] = progress
                     continue
@@ -1219,6 +1326,10 @@ class AnalysisEngine:
                     # 已有基线的目标迟到时，下一采样周期复查，不能等整个窗口。
                     report.max_advance = 1
                 report.pending.append(f"{method}（{e}）")
+            except CoreDataUnavailable as e:
+                if len(detectors) == 1:
+                    raise
+                report.failures.append(f"{method}（上游数据不可用：{e}）")
             except Exception as e:
                 logger.exception("[engine] 模型 %s 检测异常", method)
                 report.failures.append(f"{method}（{type(e).__name__}）")
@@ -1235,10 +1346,39 @@ class AnalysisEngine:
             raise _SlideNotAdvanced(task.slide_step_ms, report.remaining_ms or 0)
         if standalone:
             publish(lambda: self._commit_progress(report))
-        return findings, min((p.step_ms for p in report.progress.values() if p.step_ms),
-                             default=step_ms)
+        step = min((p.step_ms for p in report.progress.values() if p.step_ms), default=step_ms)
+        if stalled_step and stalled_step < step:
+            # 快列迟到时不能改用慢列的周期来安排整个任务。
+            report.max_advance = 1
+            step = stalled_step
+        return findings, step
 
-    def _fit_trend_targets(self, model, matrix, task, report):
+    def _live_window(self, project_id: str, ids: list[str]) -> tuple[AlignedWindow, int]:
+        check_active()
+        window = self.core.get_aligned_real_time_window(ids, project_id=project_id)
+        full = getattr(window, "_with_prefix", None) or window
+        times = full.timestamps_ms
+        if len(times) != len(full.values) or full.sequence_ids != ids:
+            raise _DataNotReady("实时窗口与请求的时间、序列不匹配")
+        intervals = sorted(b - a for a, b in zip(times, times[1:]))
+        if intervals and intervals[0] <= 0:
+            raise _DataNotReady("实时窗口时间戳未严格递增")
+        # 取下中位数，避免末尾断档放大调度间隔。
+        return window, intervals[(len(intervals) - 1) // 2] if intervals else getattr(full, "_bucket_ms", 0)
+
+    def _trend_groups(self, task: pb.AnomalyTaskConfig, ids: list[str],
+                      scales: dict[str, SequenceDataScale]) -> dict[int | None, list[int]]:
+        """同频时复用公共窗口。异频时只保留趋势目标，不把协变量传入分桶。"""
+        rates = {sid: coarsest_interval_ms([s]) for sid, s in scales.items()}
+        known = {v for v in rates.values() if v}
+        if len(known) <= 1:
+            return {}
+        groups = {}
+        for col in self._trend_targets(task, ids):
+            groups.setdefault(rates.get(ids[col]), []).append(col)
+        return groups
+
+    def _fit_trend_targets(self, model, columns, task, report):
         """按测点检查实测数量并建立基线。其它目标晚到时保留已训练的基线。"""
         need = max(2, self._anomaly_min_points(task, "TREND_SHIFT"))
         branches = list(getattr(model, "models", [model]))
@@ -1249,7 +1389,7 @@ class AnalysisEngine:
             check_active()
             col = branch.target_index
             sid = task.sequence_ids[col]
-            values = matrix[:, col:col + 1]
+            values = columns[col]
             valid = np.flatnonzero(np.isfinite(values[:, 0]))
             if len(valid) < need:
                 report.pending.append(f"TREND_SHIFT（{sid}={len(valid)}，需要 {need}）")
@@ -1279,7 +1419,8 @@ class AnalysisEngine:
 
     def _detect_window(self, model, method: str, window: AlignedWindow, ws: int,
                        previous: _Progress | None,
-                       report: _DetectionRound, step: int) -> tuple[list[dict] | None, _Progress]:
+                       report: _DetectionRound, step: int,
+                       project_id: str) -> tuple[list[dict] | None, _Progress]:
         """保留模型所需的最短上下文，分段覆盖两次调度之间的新增点。"""
         start, stop = (model.score_bounds(ws) if hasattr(type(model), "score_bounds")
                        else (0, ws))
@@ -1288,6 +1429,12 @@ class AnalysisEngine:
             raise _DataNotReady(f"窗口长度 {ws} 不足以评分")
         # 例：100 点窗口可评分 [71,99)，需保留 71 点历史和 1 个待平滑点。
         overlap = ws - capacity
+        backfilled = previous.backfilled if previous else False
+        if previous is None and len(window.timestamps_ms) <= overlap:
+            # 仅补至首次可评分，禁止回放早于本次实时窗口的历史报警。
+            if len(window.timestamps_ms) > ws - stop:
+                window = self._extend_context(project_id, window, overlap + 1)
+                backfilled = len(window.timestamps_ms) > overlap
         times, rows = window.timestamps_ms, window.values
         if previous:
             new = bisect_right(times, previous.latest)
@@ -1357,7 +1504,7 @@ class AnalysisEngine:
         if len(times) - tail <= overlap:
             report.pending.append(f"{method}（连续新段仅 {len(times) - tail} 点，至少需要 {overlap + 1} 点）")
         keep = max(tail, len(times) - overlap)
-        progress = _Progress(times[-1], step, times[keep:], rows[keep:])
+        progress = _Progress(times[-1], step, times[keep:], rows[keep:], backfilled=backfilled)
         return findings if scored else None, progress
 
     def _confirmed_historical_events(self,

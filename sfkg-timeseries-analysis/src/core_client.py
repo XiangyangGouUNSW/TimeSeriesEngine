@@ -1,19 +1,10 @@
 """CoreDataClient：P 端访问 C 端数据的唯一入口。
 
-现在的状态：C 端的 proto 还没定，所以先用 MockCoreDataClient 读本地
-ETT 数据集，假装自己连的是 C 端。
-
-Mock 的接口形态和 C 端保持一致：
+服务使用 grpc_client.GrpcCoreDataClient。MockCoreDataClient 读取本地 ETT 数据，
+提供与 Core 对应的查询能力：
   - query_history_overview()  → 对应 C 的 queryHistoryOverview（数据规模）
   - query_history_data()      → 对应 C 的 queryHistoryData（返回原始点）
 P 端再用 raw_points_to_aligned() 把原始点拼成对齐表（行=时间，列=序列）。
-
-C 端 proto 就绪后要做的事：
-  1. 写一个 GrpcCoreDataClient 类，实现下面 CoreDataClient 的 3 个方法，
-     内部调 C 的 queryHistoryOverview / queryHistoryData，再走同一套
-     raw_points_to_aligned 转换；
-  2. 在 main.py 的 build_core_client() 里把 provider 换成 "grpc"。
-其他代码一行都不用改。
 """
 
 from __future__ import annotations
@@ -55,13 +46,12 @@ class CoreDataClient:
         raise NotImplementedError
 
     def get_aligned_real_time_window(
-        self, sequence_ids: list[str], project_id: str = ""
+        self, sequence_ids: list[str], project_id: str = "", *, observation_window_ms: int = 0
     ) -> AlignedWindow:
         """取 C 实时窗口（queryWindowData）并对齐成 [时间×序列] 矩阵。
 
-        这是模型 detect / 预测的输入；训练才用 get_history（历史数据）。
-        返回 AlignedWindow（时间升序、缺失值 NaN）。窗口行数由 C 端决定
-        （queryWindowData 无窗口大小参数），P 端按模型需要取尾部。
+        正的 observation_window_ms 以末次观测为终点限定取数时长。
+        返回 AlignedWindow（时间升序、缺失值 NaN），P 端按模型需要取尾部。
         """
         raise NotImplementedError
 
@@ -267,6 +257,7 @@ class MockCoreDataClient(CoreDataClient):
         sequence_ids: list[str],
         window_rows: int = 500,
         project_id: str = "",
+        *, observation_window_ms: int = 0,
     ) -> AlignedWindow:
         """假实时窗口：取每条序列最后 window_rows 行（模拟 C 的热窗口）。
 
@@ -277,6 +268,9 @@ class MockCoreDataClient(CoreDataClient):
         names = [self._col(sid) for sid in sequence_ids]
         n = len(self._timestamps_ms)
         idx = list(range(max(0, n - window_rows), n))
+        if observation_window_ms > 0 and n:
+            lower = self._timestamps_ms[-1] - observation_window_ms
+            idx = [i for i in idx if self._timestamps_ms[i] > lower]
         points = [
             (self._timestamps_ms[i], sid, self._columns[name][i])
             for i in idx

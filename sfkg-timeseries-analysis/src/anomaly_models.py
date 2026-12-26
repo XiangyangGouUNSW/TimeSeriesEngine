@@ -16,6 +16,7 @@ import time
 
 import numpy as np
 from sklearn.cluster import DBSCAN
+from sklearn.neighbors import KDTree
 from threadpoolctl import threadpool_limits
 
 # 80 核机器上 sklearn/numpy 默认开满 OpenMP 线程，小矩阵反而被线程调度拖到
@@ -61,8 +62,8 @@ class AnomalyModel:
 class DbscanAnomalyModel(AnomalyModel):
     """DBSCAN 离群检测：离散数值序列的离群点。
 
-    原理：用正常历史拟合 DBSCAN，记录"核心样本"（非噪声点）；
-    新点离所有核心样本都远（> eps）→ 判为离群。
+    用正常历史拟合 DBSCAN，保留簇内的核心点和边界点。
+    新点距最近正常点超过 eps 时判为离群。
     """
 
     def __init__(self, eps: float = 0.5, min_samples: int = 5):
@@ -77,16 +78,56 @@ class DbscanAnomalyModel(AnomalyModel):
     def score_bounds(self, n: int) -> tuple[int, int]:
         return 0, n
 
+    # 超过此规模时，密集半径邻域仅索引就可能超过 128 MiB。
+    _MAX_FULL_NEIGHBORHOODS = 4096
+
+    def _non_noise_mask(self, points, weights):
+        """按 DBSCAN 定义找出核心点及边界点，无需构建所有点之间的邻接表。"""
+        if self.eps <= 0 or self.min_samples < 1:
+            raise ValueError("DBSCAN 半径和最少样本数必须为正")
+        # 权重均为正整数。最近 min_samples 个不同工况足以判断半径内的总权重是否达标。
+        k = min(len(points), self.min_samples)
+        tree = KDTree(points)
+        core = np.zeros(len(points), dtype=bool)
+        batch = max(1, 65536 // k)
+        for i in range(0, len(points), batch):
+            dist, idx = tree.query(points[i:i + batch], k=k)
+            inside = dist <= self.eps
+            counts = inside.sum(axis=1) if weights is None else (inside * weights[idx]).sum(axis=1)
+            core[i:i + batch] = counts >= self.min_samples
+        if not core.any() or core.all():
+            return core
+        # 非核心点只要邻近任一核心点就是边界点。无需分配簇编号。
+        distance, _ = KDTree(points[core]).query(points, k=1)
+        return distance[:, 0] <= self.eps
+
     def fit(self, history: np.ndarray) -> None:
         history = np.asarray(history, dtype=float)
         if history.ndim == 1:
             history = history.reshape(-1, 1)
+        # 相同工况共享邻域，按出现次数加权保留原密度，避免重复构建大量相同邻域。
+        points, first, counts = np.unique(
+            history, axis=0, return_index=True, return_counts=True)
+        weights = None
+        if len(first) < len(history):
+            # unique 默认按值排序。按首次出现时间还原，保证等距时仍选最早的正常点。
+            order = np.argsort(first)
+            points = points[order]
+            weights = counts[order]
+        else:
+            points = history
+        # 压缩后样本数很少时，自动选择的暴力距离计算可能因平方项相消而混淆大数值工况。
+        algorithm = "kd_tree" if weights is not None else "auto"
         with threadpool_limits(limits=_MAX_THREADS):
-            model = DBSCAN(eps=self.eps, min_samples=self.min_samples).fit(history)
+            if len(points) > self._MAX_FULL_NEIGHBORHOODS:
+                normal = self._non_noise_mask(points, weights)
+            else:
+                model = DBSCAN(eps=self.eps, min_samples=self.min_samples, algorithm=algorithm)
+                normal = model.fit(points, sample_weight=weights).labels_ != -1
         # 正常点 = 所有被分进簇的点（核心点 + 边界点），排除噪声(-1)。
         # 注意：这不是"严格核心点"（严格核心点要用 model.core_sample_indices_），
         # 而是"非噪声点"——正常区域的完整形态（含边缘），检测更宽容。
-        self._normal_points = history[model.labels_ != -1]
+        self._normal_points = points[normal]
 
     def detect(self, window: np.ndarray) -> list[dict]:
         window = np.asarray(window, dtype=float)

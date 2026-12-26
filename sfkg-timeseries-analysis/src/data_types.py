@@ -1,8 +1,4 @@
-"""P 端空壳用的简单数据结构。
-
-C 端 proto 就绪后，这些 dataclass 会和 proto message 互相转换；
-现在先用它们把流程跑起来。
-"""
+"""分析端与 Core 客户端之间的历史数据和实时窗口。"""
 
 from __future__ import annotations
 
@@ -34,6 +30,8 @@ class HistoricalDataChunk:
     sequence_ids: list[str]             # 列顺序
     values: list[list[RawValue]]        # 每行是 [列1, 列2, ...]
     is_last_chunk: bool = True          # 分块用；现在一次给完
+    # Core 按粒度查询时返回 TDengine 桶左端，可能早于实际观测时刻。
+    _granularity_ms: int | None = field(default=None, init=False, repr=False, compare=False)
 
 
 @dataclass
@@ -45,6 +43,9 @@ class AlignedWindow:
     # 多变量模型从各列同时就绪处起算，独立趋势还可使用更早的单列观测。
     _with_prefix: AlignedWindow | None = field(default=None, init=False, repr=False, compare=False)
     _column_ends: dict[str, int] = field(default_factory=dict, init=False, repr=False, compare=False)
+    # 对齐后将末桶标在实际末点上。补历史时要排除首个实时桶，避免重复读取。
+    _bucket_offset_ms: int = field(default=0, init=False, repr=False, compare=False)
+    _bucket_ms: int = field(default=0, init=False, repr=False, compare=False)
 
     def _trend_column(self, index: int, size: int, latest: int | None) -> AlignedWindow:
         """只取独立趋势所需的单列数据，同桶其它列的更新不改变本列的末点时间。"""
@@ -56,8 +57,11 @@ class AlignedWindow:
         start = max(0, start)
         while start < len(times) and not isfinite(self.values[start][index]):
             start += 1
-        return AlignedWindow([t + offset for t in times[start:]], [sid],
-                             [[row[index]] for row in self.values[start:]])
+        column = AlignedWindow([t + offset for t in times[start:]], [sid],
+                               [[row[index]] for row in self.values[start:]])
+        column._bucket_offset_ms = self._bucket_offset_ms + offset
+        column._bucket_ms = self._bucket_ms
+        return column
 
 
 @dataclass

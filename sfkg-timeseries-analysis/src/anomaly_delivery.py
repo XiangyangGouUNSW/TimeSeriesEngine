@@ -24,6 +24,11 @@ class AnomalyDelivery:
         self._pending: dict[str, tuple[tuple[int, str], deque]] = {}
         self._lock = threading.Lock()
 
+    def has_pending(self, key: str) -> bool:
+        with self._lock:
+            entry = self._pending.get(key)
+            return bool(entry and entry[1])
+
     def clear(self, key: str) -> None:
         """删除或重配任务时清掉其旧版本的事件。"""
         with self._lock:

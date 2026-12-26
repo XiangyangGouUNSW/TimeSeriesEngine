@@ -6,7 +6,7 @@
   get_aligned_real_time_window  → alignWindowData（C 端对齐，检测/预测输入）
   check_constraints             → checkConstraints（约束检查，仅预测预警用）
 
-用法：config.yaml 的 core.provider 改成 "grpc" 后，main.py 自动用这个类。
+分析服务入口 app/analysis_server.py 使用此客户端。
 """
 
 from __future__ import annotations
@@ -153,18 +153,21 @@ class GrpcCoreDataClient(CoreDataClient):
         )
         points = [p for p in (self._to_point(p) for p in resp.data.points) if p is not None]
         timestamps, rows = raw_points_to_aligned(points, sequence_ids)
-        return HistoricalDataChunk(
+        chunk = HistoricalDataChunk(
             timestamps_ms=timestamps,
             sequence_ids=sequence_ids,
             values=rows,
             is_last_chunk=True,
         )
+        chunk._granularity_ms = bucket
+        return chunk
 
     def get_aligned_real_time_window(
         self,
         sequence_ids: list[str],
         bucket_interval_ms: int | None = None,
         project_id: str = "",
+        *, observation_window_ms: int = 0,
     ) -> AlignedWindow:
         """取 C 实时窗口并对齐成 [时间×序列] 矩阵（检测/预测输入）。
 
@@ -197,11 +200,17 @@ class GrpcCoreDataClient(CoreDataClient):
                 for sid in sequence_ids
             ],
         )
+        query = pb.QueryWindowDataRequest(sequence_ids=sequence_ids, project_id=project_id)
+        if observation_window_ms > 0:
+            ends = [s.end_time_ms for s in scales if s.point_count and s.end_time_ms is not None]
+            if not ends:
+                return AlignedWindow([], sequence_ids, [])
+            query.end_time = exclusive_history_end(max(ends))
+            query.start_time = max(-(1 << 63), query.end_time - observation_window_ms)
         resp = self._call(
             self._stub.alignWindowData,
             pb.AlignWindowDataRequest(
-                window_query=pb.QueryWindowDataRequest(
-                    sequence_ids=list(sequence_ids), project_id=project_id),
+                window_query=query,
                 config=config,
                 project_id=project_id,
             ),
@@ -256,18 +265,22 @@ class GrpcCoreDataClient(CoreDataClient):
         # Core 的分桶起点跟随整个项目的热窗口移动。仅在末桶确实包含
         # 本任务末次观测时，用该时刻定位时间轴，避免其他设备更新触发重复评分。
         full = AlignedWindow(timestamps, sequence_ids, rows)
+        full._bucket_ms = bucket_ms
         if timestamps and timestamps[-1] <= last < timestamps[-1] + bucket_ms:
             left = timestamps[-1]
             # 独立趋势仅用落在末桶内的本列真实时间。停更列仍保留尾部缺值。
             full._column_ends = {sid: end for sid, (_, end) in bounds.items() if left <= end < last}
             offset = last - left
             if offset:
+                full._bucket_offset_ms = offset
                 full.timestamps_ms = [t + offset for t in timestamps]
         if common_start == 0 or not rows:
             return full
         # 保持原有公共起点；前面仅部分列就绪的观测留给独立趋势检测。
         start = len(rows) if common_start is None else common_start
         common = AlignedWindow(full.timestamps_ms[start:], sequence_ids, rows[start:])
+        common._bucket_ms = bucket_ms
+        common._bucket_offset_ms = full._bucket_offset_ms
         common._with_prefix = full
         return common
 

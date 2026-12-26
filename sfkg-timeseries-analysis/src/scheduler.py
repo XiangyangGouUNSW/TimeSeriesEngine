@@ -23,9 +23,11 @@ import queue
 import threading
 import time
 from collections import namedtuple
+from typing import NamedTuple
 
 from analysis_engine import AnalysisEngine
-from execution import RunCancelled, check_active, execution_scope, publish
+import timeseries_analysis_pb2 as pb
+from execution import RunCancelled, execution_scope, publish
 from project import scoped_key
 from result_repository import ResultRepository
 from task_registry import TaskKind, TaskRecord, TaskRegistry, TaskStatus
@@ -40,6 +42,12 @@ Job = namedtuple("Job", ["project_id", "task_id", "kind", "config_version",
 _job_key = lambda project_id, task_id: scoped_key(project_id, task_id)
 
 _SENTINEL = object()   # 优雅退出哨兵
+
+
+class _TrainingWait(NamedTuple):
+    """动态异常任务仍有模型待训。已有检测结果时沿用引擎的下次到期时间。"""
+    delay: int = 0
+    retry_at: float = 0
 
 
 class Scheduler(threading.Thread):
@@ -67,6 +75,8 @@ class Scheduler(threading.Thread):
         # 每 tick 从不同位置开始遍历，饱和时所有任务都有机会进队列（公平性）。
         self._tick_start = 0
         self._next_run = {}
+        # 以任务代次隔离退避，停用重启、重配或删除重建后不沿用旧状态。
+        self._training_wait: dict[object, _TrainingWait] = {}
         # 注意：不能叫 _stop——Thread 内部有同名方法（join 依赖），覆盖会崩
         self._stop_event = threading.Event()
 
@@ -114,6 +124,9 @@ class Scheduler(threading.Thread):
         now = time.monotonic()
         active = {(r.generation, getattr(r.task, "run_interval_seconds", 0)) for r in tasks}
         self._next_run = {key: due for key, due in self._next_run.items() if key in active}
+        with self.registry.locked():
+            self._training_wait = {g: wait for g, wait in self._training_wait.items()
+                                   if (g, 0) in active}
         enq_train = enq_infer = skip_due = 0
         for rec in tasks:
             try:
@@ -133,6 +146,9 @@ class Scheduler(threading.Thread):
                     continue
                 if self.engine.needs_training(rec.task, rec.kind,
                                               rec.config_version):
+                    if rec.kind == TaskKind.ANOMALY and not self._training_due(rec, now, now_ms):
+                        skip_due += 1
+                        continue
                     if self._enqueue(self._train_queue, self._train_inflight,
                                      rec, "train"):
                         enq_train += 1
@@ -163,6 +179,16 @@ class Scheduler(threading.Thread):
                         n, enq_train, enq_infer, skip_due,
                         self._train_queue.qsize(), self._train_queue.maxsize,
                         self._infer_queue.qsize(), self._infer_queue.maxsize)
+
+    def _training_due(self, rec: TaskRecord, now: float, now_ms: int) -> bool:
+        """首次训练立即入队。补训遵守自动检测节奏，已有待发报警不受训练退避限制。"""
+        with self.registry.locked():
+            wait = self._training_wait.get(rec.generation)
+        if wait is None:
+            return True
+        due = self.engine.anomaly_due_epoch(rec.project_id, rec.task_id)
+        return ((now >= wait.retry_at and now_ms >= due)
+                or self.engine.has_pending_anomaly_events(rec.project_id, rec.task_id))
 
     def run_once(self, project_id: str, task_id: str, kind: str) -> bool:
         rec = self.registry.get(project_id, task_id)
@@ -254,21 +280,50 @@ class Scheduler(threading.Thread):
 
         try:
             with execution_scope(guard, manual=job.manual):
-                check_active()
-                # 只有实际开始自动重训才解除动态门控，避免扫描时干扰在途手动任务。
-                if pool == "train" and not job.manual and not getattr(rec.task, "run_interval_seconds", 0):
+                wait = publish(lambda: self._training_wait.get(generation))
+                dynamic = not job.manual and not getattr(rec.task, "run_interval_seconds", 0)
+                # 首次自动重训练才解除门控。补训时保留已有检测的热状态和连续正常轮数。
+                if pool == "train" and dynamic and wait is None:
                     reset = (self.engine.reset_anomaly_due if rec.kind == TaskKind.ANOMALY
                              else self.engine.reset_forecast_due)
                     publish(lambda: reset(rec.project_id, rec.task_id))
                 run = self.engine.run_anomaly if rec.kind == TaskKind.ANOMALY else self.engine.run_forecast
                 result = run(rec.task, config_version=job.config_version)
-                publish(lambda: self.repository.put(rec.project_id, rec.task_id, result))
+                if dynamic and isinstance(result, pb.AnomalyResult):
+                    self._record_automatic_anomaly(rec, generation, pool, wait, result)
+                else:
+                    publish(lambda: self.repository.put(rec.project_id, rec.task_id, result))
         except RunCancelled:
             logger.info("[scheduler] 任务 %s 本轮已失效，停止执行", job.task_id)
         except Exception:
             rec.error_count += 1
             logger.exception("[scheduler] 任务 %s 执行失败（第 %d 次）",
                              rec.task_id, rec.error_count)
+
+    def _record_automatic_anomaly(self, rec: TaskRecord, generation: object, pool: str,
+                                  wait: _TrainingWait | None, result: pb.AnomalyResult) -> None:
+        # 真正检测过的成功轮即使没有异常也有模型版本。无新数据的跳过轮没有版本。
+        success = result.status == pb.ANALYSIS_STATUS_SUCCESS
+        skipped = success and not result.model_version and not result.findings
+        next_wait = None
+        if pool == "train":
+            if (result.status == pb.ANALYSIS_STATUS_DATA_NOT_READY
+                    or (skipped and not rec.task.slide_step_ms)):
+                delay = min(30, 2 * wait.delay) if wait and wait.delay else 2
+                next_wait = _TrainingWait(delay, time.monotonic() + delay)
+            elif success and self.engine.needs_training(rec.task, rec.kind, rec.config_version):
+                next_wait = _TrainingWait()
+
+        def commit():
+            if next_wait is None:
+                self._training_wait.pop(generation, None)
+            else:
+                self._training_wait[generation] = next_wait
+            # 补发已在引擎内完成。自动跳过轮不覆盖已有结果，首次查询仍能看到状态。
+            if not skipped or self.repository.latest(rec.project_id, rec.task_id) is None:
+                self.repository.put(rec.project_id, rec.task_id, result)
+
+        publish(commit)
 
     def _run_job_with_timeout(self, rec: TaskRecord, job: Job, timeout: float,
                               pool: str) -> None:

@@ -197,16 +197,10 @@ class AnalysisServicer(pb_grpc.TimeseriesAnalysisServiceServicer):
                        expected: type) -> list:
         """按 ResultQuery 取结果：latest_only 取最近一条，否则取历史（limit 限条数）。
 
-        仓库为空但任务已注册且模型未就绪 → 合成一条 MODEL_NOT_READY 结果（正常结果，
+        仓库为空但任务已启用且模型未就绪 → 合成一条 MODEL_NOT_READY 结果（正常结果，
         表示「任务在跑、首训还没完成」，S 可继续轮询，不必报错）。未知任务 /
         模型已就绪 → 返回空。expected 过滤类型不匹配的合成结果（查异常端点的预测任务
         不返回预测格式，返回空而非崩溃）。
-        """
-        """按 ResultQuery 取结果：latest_only 取最近一条，否则取历史（limit 限条数）。
-
-        仓库为空但任务已注册且模型未就绪 → 合成一条 MODEL_NOT_READY 结果（正常结果，
-        表示「任务在跑、首训还没完成」，S 可继续轮询，不必报错）。未知任务 /
-        模型已就绪 → 返回空。
         """
         if q.latest_only:
             latest = self._repository.latest(project_id, q.task_id)
@@ -225,7 +219,7 @@ class AnalysisServicer(pb_grpc.TimeseriesAnalysisServiceServicer):
 
     def _model_not_ready_result(self, project_id: str,
                                 task_id: str) -> pb.AnomalyResult | pb.ForecastResult | None:
-        """任务已注册且模型未就绪 → 合成一条 MODEL_NOT_READY 结果；否则 None。
+        """任务已启用且模型未就绪 → 合成一条 MODEL_NOT_READY 结果；否则 None。
 
         判断模型未就绪 = 引擎已注入 且 needs_training 为 True（模型按当前配置版本
         还没训好）。覆盖「注册后、首训完成前」的查询窗口；数据不足时引擎会写
@@ -233,7 +227,7 @@ class AnalysisServicer(pb_grpc.TimeseriesAnalysisServiceServicer):
         对应格式（AnomalyResult / ForecastResult），status 都是 MODEL_NOT_READY。
         """
         rec = self._registry.get(project_id, task_id)
-        if rec is None or self._engine is None:
+        if rec is None or rec.status != TaskStatus.ENABLED or self._engine is None:
             return None
         if not self._engine.needs_training(rec.task, rec.kind, rec.config_version):
             return None

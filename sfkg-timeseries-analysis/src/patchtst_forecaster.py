@@ -110,7 +110,7 @@ class PatchTSTForecaster:
             num_input_channels=C,
             context_length=self.context_length,
             prediction_length=self.prediction_length,
-            patch_size=self.patch_size,
+            patch_length=self.patch_size,
             patch_stride=self.patch_stride,
             d_model=self.d_model,
             num_attention_heads=self.n_heads,
@@ -221,10 +221,12 @@ class PatchTSTForecaster:
     @classmethod
     def from_dict(cls, d: dict) -> "PatchTSTForecaster":
         """从 to_dict 的 dict 重建模型（含嵌套：CatBoost 内部 PatchTST 也走这里）。"""
+        cfg = PatchTSTConfig(**d["config"])
         fc = cls(sequence_ids=d["sequence_ids"],
                  context_length=d["context_length"],
-                 prediction_length=d["prediction_length"])
-        cfg = PatchTSTConfig(**d["config"])
+                 prediction_length=d["prediction_length"],
+                 patch_size=cfg.patch_length,
+                 patch_stride=cfg.patch_stride)
         fc._model = PatchTSTForPrediction(cfg)
         fc._model.load_state_dict(d["state_dict"])
         fc._model.eval()
@@ -240,5 +242,7 @@ class PatchTSTForecaster:
         self.sequence_ids = restored.sequence_ids
         self.context_length = restored.context_length
         self.prediction_length = restored.prediction_length
+        self.patch_size = restored.patch_size
+        self.patch_stride = restored.patch_stride
         self._model = restored._model
         logger.info("[patchtst] load %s 完成", path)

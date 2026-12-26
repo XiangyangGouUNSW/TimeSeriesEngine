@@ -1,26 +1,25 @@
-# P 端空壳配置
+# Analysis（P 端）运行配置，由 app/analysis_server.py 加载。
 
 server:
-  address: "0.0.0.0"        # P 端对外 gRPC 服务监听地址（供 S 端调用）
-  port: 50053               # P 端对外 gRPC 服务端口
-  max_workers: 4            # gRPC 并发处理线程数（S 端调用并发上限，按 S 端 QPS 调）
+  address: "0.0.0.0"           # 对外 gRPC 监听地址，供 Service 调用
+  port: 50053                  # TimeseriesAnalysisService 端口
+  max_workers: 4               # gRPC 请求处理线程数，独立于训练与推理线程
 
 core:
-  provider: "mock"          # mock = 本地 ETT 假装 C 端；grpc = 连真的 C 端
-                            # 联调预演：python tools/fake_core_server.py（伪 C 端监听
-                            # 50551，不占真 C 端 50051）+
-                            #   python main.py --provider grpc --core-port 50551
-  address: "localhost"      # C 端 gRPC 地址
-  port: 50051               # C 端 gRPC 端口（真 C 端默认监听 50051；伪 C 端专用 50551）
-  timeout_seconds: 1.0      # 调 C 端单次 deadline（重试间隔 1s/2s/3s，共 4 次，总预算 ≈ 10s）
+  provider: "mock"             # 兼容旧配置。服务入口始终通过 gRPC 连接 Core。
+  # 运行 python tools/fake_core_server.py 后，另开终端执行
+  # python app/analysis_server.py --core-port 50551 连接本地模拟 Core。
+  address: "localhost"         # 可用 --core-address 覆盖
+  port: 50051                  # 可用 --core-port 覆盖，模拟 Core 使用 50551
+  timeout_seconds: 1.0         # Core 单次调用超时（秒），gRPC 通信失败后最多重试 3 次
 
 s:
-  address: "localhost"      # S 端服务地址（S 和 P 同机，用 localhost）
-  port: 9106                # S 端服务端口（analysis-receiver-port，S 敲定）
-  timeout_seconds: 1.0      # 调 S 端单次 deadline（重试间隔 1s/2s/3s，共 4 次，总预算 ≈ 10s）
+  address: "localhost"         # Service 异常事件和预测预警接收地址
+  port: 9106                   # 对应 Service 的 analysis-receiver-port
+  timeout_seconds: 1.0         # 单次上报超时（秒），失败后最多重试 3 次
 
 data:
-  # mock 数据源：用 ETT 数据集模拟 C 端 TDengine 里的数据
+  # 本地 ETT 示例数据。服务入口不读取此节，模拟 Core 使用脚本内指定的 CSV。
   csv_path: "data/ETT-small/ETTh1.csv"   # 相对本模块目录（模块自包含）
   seq_prefix: "ETTh1"                    # sequence_id 前缀，例如 ETTh1_OT
   target_sequence: "ETTh1_OT"            # 预测目标（变压器油温）
@@ -33,137 +32,98 @@ data:
     - "ETTh1_LULL"
 
 training:
-  max_train_points: 100000     # 训练取数点数上限（每序列）：只取最近 N 点，防全量历史
-                               #   把 gRPC 消息撑爆（真 C 端全量历史实测 >130MB）。
-                               #   0 = 不截。按最粗采样间隔估算跨度，分桶后再限制行数。
+  max_train_points: 100000     # 训练取数最多保留的行数，0 表示不截断
+  # 查询前按采样间隔估算跨度，分桶后再检查有效样本数。
 
 forecast_model:
-  type: "dlinear"              # 预测模型：DLinear（AAAI 2023 线性族，合同验收方法；
-                               #   评测方法与工厂方法一致——验收数字即出自本实现同构协议；
-                               #   改回 "patchtst" 可切回 PatchTST，参数见下）
-  context_length: 336          # 输入窗口长度（= 验收协议 CTX 336）
-  prediction_length: 72        # 预测步数（= inference.horizon_steps；合同验收 72 步）
-  kernel_size: 25              # DLinear 趋势分解滑动平均核（验收协议值）
-  seed: 0                      # DLinear 训练种子（fit 内固定 → 同种子逐位可复现）
-  interval_percent: 0.7        # 预测任务动态运行间隔：每次成功预测后
-                               #   next_due = 上次 + horizon × interval_percent ÷ 数据频率
-                               #   （频率从实时窗口相邻时间戳算，即每步时长）
-                               #   = 预测周期走完百分之多少再重跑一次（0.7 = 70%）。
-                               #   异常任务看 anomaly.recheck_fraction_*（同构，按检测窗口）。
-                               #   数据不足/失败轮不设 → 保持默认周期重试。
-  patch_size: 16               # PatchTST 分块大小
+  type: "dlinear"              # 连续目标的默认模型，可选 dlinear 或 patchtst
+  # 下列长度控制服务模型。任务输出步数与评测基准滞后 m 分别设置。
+  context_length: 336          # 预测模型输入窗口长度（点）
+  prediction_length: 72        # 训练时每个窗口的预测长度（点）
+  kernel_size: 25              # DLinear 趋势分解的滑动平均窗口
+  seed: 0                      # DLinear 训练随机种子
+  interval_percent: 0.7        # 动态调度时，成功预测后等待预测时长的 70%
+  # 预测时长按本次实际输出步数乘以采样间隔计算。正值 run_interval_seconds 指定固定周期。
+  patch_size: 16               # PatchTST 分块长度，对应模型参数 patch_length
   patch_stride: 8              # 分块滑动步长
   d_model: 64                  # 编码器隐层维度
   n_heads: 4                   # 注意力头数
   num_layers: 2                # 编码器层数
   epochs: 20                   # 训练轮数
-  batch_size: 64               # 训练 batch
+  batch_size: 64               # 每批训练样本数
   learning_rate: 0.001         # 学习率
   catboost:
-    iterations: 300            # 因变量类离散序列：CatBoost 条件期望树参数
+    iterations: 300             # 离散因变量的 CatBoost 迭代轮数
     learning_rate: 0.05
     depth: 6
-    l2_leaf_reg: 3.0           # thread_count 运行时读 SFKG_MAX_THREADS（默认 4）
+    l2_leaf_reg: 3.0            # 训练线程数读取 SFKG_MAX_THREADS，默认 4
 
 inference:
-  window_size: 100             # 异常检测：取实时窗口最近多少行当输入
-  horizon_steps: 72            # 预测未来多少步（合同验收 72 步）
+  window_size: 100             # 异常检测默认窗口长度，可由任务 context_length 覆盖
+  horizon_steps: 72            # 任务未指定 forecast_horizon_steps 时的预测步数
 
 anomaly:
-  # 异常模型训练数据门槛（历史点数）。任务给了 minimum_points 优先于一切；
-  # 任务没给时：minimum_points 是全局默认，minimum_points_by_method 按方法覆盖默认值。
-  # 数据不足的方法本轮推迟（不训练不检测），等数据增长后自动开始；已就绪的方法不受影响。
-  # 各方法需求不同（依据模型超参，见 anomaly_models.py）：
-  #   - HISTORICAL_MATCH 索引式匹配，不依赖历史训练数据（只需实时窗口）→ 0；
-  #   - DISCRETE_OUTLIER DBSCAN 只要足够簇密度（min_samples=5）→ 50；
-  #   - TREND_SHIFT 滑动窗口 10，需要足够的窗口斜率样本来估计分布 → 100；
-  #   - CAUSAL_PATTERN 深度 GCAD（TSMixer + 梯度因果图）：需足够滑窗训 TSMixer +
-  #     估计正常图 Ā_norm + 80/20 验证切分定阈值。内部守卫要求训练点数
-  #     n_train−τ ≥ 4τ（τ=70 → n_train≥350 → 总点数≥438），门槛必须盖过它，
-  #     否则"门槛够但模型静默不训、每 tick 空转重试"→ 取 500；
-  #   - MUTUAL_COUPLING 每对 2 通道深度 GCAD：同上 → 500。
+  # 训练点数优先使用任务指定的正值 minimum_points，其次按方法取值，最后用全局默认值。
+  # 达到门槛后仍需满足模型的有效样本和窗口要求。某个方法数据不足时，其他就绪方法仍可执行。
+  # GCAD 按时间划分训练段和验证段。调整 tau 或 val_frac 后需同时检查训练段是否足够长。
   minimum_points: 100
   minimum_points_by_method:
-    HISTORICAL_MATCH: 0
+    HISTORICAL_MATCH: 0         # 不设额外点数门槛，仍需确认事件和可用的检测窗口
     DISCRETE_OUTLIER: 50
     TREND_SHIFT: 100
     CAUSAL_PATTERN: 500
     MUTUAL_COUPLING: 500
-  # HISTORICAL_MATCH（语义事件异常）启用门槛：已确认历史事件条数 ≥ 该值才启用检测
-  # （技术方案：确认事件库达到一定规模后才能启用语义事件异常）。默认 1 = 至少
-  # 有 1 条确认事件（事件 ID 由 S 经 semantic_context.confirmed_historical_event_ids
-  # 下发）；不足 → 该方法推迟（DATA_NOT_READY），等事件积累后自动开始。
+  # HISTORICAL_MATCH 还需已确认事件。标准入口从 semantic_context.confirmed_historical_event_ids
+  # 读取事件 ID。上游未提供时无法满足默认门槛，增加采样点数不能替代确认事件。
   minimum_confirmed_events: 1
-  # 每个检测任务单轮的事件发送上限，含上轮待补发事件。
+  # 每任务每轮最多尝试上报的异常事件条数，包含之前未成功送达的事件。
   max_events_per_run: 50
-  # 超出单轮上限或发送失败的事件仅暂存于内存，任务换版、删除或进程重启后清空。
+  # 每任务补发队列的内存容量。溢出会丢弃事件，任务换版、删除或进程重启也会清空队列。
   max_pending_events_per_task: 1000
-  # 深度 GCAD（AAAI 2025，arXiv 2501.13493）超参：TSMixerRevIN 预测器 + 梯度格兰杰
-  # 因果图 + 对称稀疏化 + 因果偏差打分（CAUSAL_PATTERN 与 MUTUAL_COUPLING 共用）。
-  # 论文协议：80/20 train/validation 切分（val_frac）、验证段早停回滚最优（patience）、
-  # 阈值来自验证段（模型未见）SMA-3 平滑后分数分位（score_quantile）。
-  # 2026-10-30 一致性改造（用户原则"评测方法 = 工厂实际方法"）：本段默认值 = 论文
-  # 官方仓库 run.sh SMAP 配置 = 合同验收达标配置，SMAP D-3 点级验收已用工厂代码复验
-  # （见 eval_workspace/results/contract_acceptance_metrics_card）。
+  # CAUSAL_PATTERN 与 MUTUAL_COUPLING 共用 GCAD 参数，相关性先验仅用于前者。
+  # 以下为运行默认值。模型效果应以对应数据、窗口和阈值策略的评测记录为准。
   gcad:
-    tau: 70               # 最大因果滞后（滑窗长度）= 论文 seq_len
-    n_block: 6            # TSMixerRevIN 残差块数
-    ff_dim: 1024          # 特征 MLP 隐维
+    tau: 70                     # 关联模型的历史滞后长度（点）
+    n_block: 6                  # TSMixerRevIN 残差块数
+    ff_dim: 1024                # 特征网络隐藏层维度
     dropout: 0.0
-    pred_len: 1           # 预测步（论文固定 1）
-    epochs: 100           # 论文 train_epochs（验证早停兜底，D-3 实测数轮即停）
+    pred_len: 1                 # 关联模型使用单步预测
+    epochs: 100                 # 最大训练轮数
     batch_size: 128
     learning_rate: 0.0001
-    patience: 2           # 验证损失连续不降 2 轮即停、回滚最优 checkpoint
-    p: 0.2                # 正常图采样 Bernoulli 概率（论文 sample_p）
-    n_norm_samples: 0     # 正常图采样窗口上限；0 = 不限（论文无上限）
-    h: 0.008              # 显式稀疏阈值（论文 sparse_th）；0 → 自适应（见 h_quantile）
-    h_quantile: 0.3       # h=0 时自适应：正常窗口 |A| 非对角分位
-    beta: 0.0             # 论文打分链无时间偏离项（S=Sc；官方 pd_beta 参数未入打分链）
-    score_quantile: 0.98  # 检测阈值 = 验证段 SMA-3 平滑后偏离分数分位。生产 seed=0 轨迹
-                          #   （全窗口口径，eval_workspace/results/gcad_d3_factory/report.json
-                          #   production_style）q95 档 P=0.834 差合同 1.6 点、q98 档
-                          #   P=0.890/R=0.975 达标——阈值校准本就是验证段分位按需选档，
-                          #   故取 0.98（同一模型同一轨迹，非挑种子）。
-    eps: 0.0001           # 偏离分母（论文 standard+1e-4；写十进制，PyYAML 会把 1e-6 当字符串）
-    sma_window: 3         # 论文 SMA-3 分数平滑；0/1 = 关闭
-    max_train_windows: 10000  # 训练/验证段窗口上限（生产护栏；D-3 训练窗 2234 < 上限，
-                              #   验收协议不受影响；0 = 论文无截断）
-    train_budget_s: 0     # fit 墙钟预算（秒）；0 = 关闭（论文训练须完整跑完，早停兜底）。
-                          #   超过 scheduler.train_timeout_s 后，不再发布本轮结果或新模型。
-    val_frac: 0.2         # 80/20 切分：训练段训模型+正常图，验证段定阈值
+    patience: 2                 # 验证损失连续未改善的轮数达到该值时早停
+    p: 0.2                      # 估计正常关联图时的窗口采样概率
+    n_norm_samples: 0           # 正常关联图的采样窗口上限，0 表示不限制
+    h: 0.008                    # 关联强度的稀疏化阈值
+    h_quantile: 0.3             # h 非正时，按正常图非对角元素的绝对值分位数确定阈值
+    beta: 0.0                   # 时间偏离项权重，0 表示仅使用关联偏离分数
+    score_quantile: 0.98        # 取验证段平滑异常分数的第 98 百分位数作为报警阈值
+    eps: 0.0001                 # 计算相对偏差时的分母稳定项
+    sma_window: 3               # 分数平滑窗口，0 或 1 表示关闭
+    max_train_windows: 10000    # 训练和验证的窗口数量上限，0 表示不限制
+    train_budget_s: 0           # 单次 GCAD 训练的时间预算（秒），0 表示不另设预算
+    # 调度器仍会按 scheduler.train_timeout_s 限制整个训练作业的执行时间。
+    val_frac: 0.2               # 时间序列尾部用于验证和阈值估计的比例
     seed: 0
-    corr_threshold: 0.1   # 相关性先验：|corr|<该值 → 对应边清零
-  # 异常任务动态检测间隔（负责人 08-13 定，与预测同构）：
-  #   interval = window_size × recheck_fraction ÷ 频率（频率从实时窗口相邻时间戳算）。
-  # 一次检测 = 一个窗口（吃最近 window_size 行），所以间隔按"检测窗口的百分比"：
-  #   - 无异常：recheck_fraction_normal（默认 1.0）= 等一整个新窗口再查；
-  #   - 有异常：recheck_fraction_hot（默认 0.05）= 等 5% 窗口（window=100 → 5 点）
-  #     盯住事件；连续 hot_confirm_clean_runs 轮无异常 → 回正常节奏（确认恢复防抖动）。
-  # 数据不足/窗口未推进/失败轮不设 → 保持默认周期重试。S 端 slide_step_ms 仍有效：
-  # 热/正常间隔再短也要窗口推进够 slide 才真正重检测。
-  recheck_fraction_normal: 1.0
-  recheck_fraction_hot: 0.05
-  hot_confirm_clean_runs: 2
+    corr_threshold: 0.1         # 相关性先验的绝对值门槛
+  # 异常检测的动态调度比例。基础等待时间按窗口长度、比例和采样间隔相乘计算，
+  # 还受模型一次可新增评分的点数和窗口推进条件影响。固定周期任务不使用动态间隔。
+  recheck_fraction_normal: 1.0  # 正常状态下的窗口比例
+  recheck_fraction_hot: 0.05   # 检出异常后缩短等待时间
+  hot_confirm_clean_runs: 2    # 连续无异常达到该轮数后恢复正常间隔
 
 historical_match:
-  min_deviation_z: 2.0         # 历史语义匹配命中阈值：窗口内最大 z-score ≥ 该值才报（低误报）
-  top_k: 3                     # 每窗口最多报多少条历史相似命中（真实匹配核心等 S 事件明细协议）
+  min_deviation_z: 2.0         # 历史匹配要求的窗口最大标准化偏差
+  top_k: 3                     # 历史匹配最多返回的候选数
 
 scheduler:
-  interval_seconds: 1          # producer 扫描周期（s）：每 N 秒 tick 一次 = 任何任务实际
-                               # 最多每 N 秒跑一轮，N 是"调度下限"。动态 next_due（预测/
-                               # 异常）小于 N 秒的部分被吞掉——想要数据率对齐的检测/预测
-                               # 节奏（快数据快速查），N 必须小于目标间隔。
-                               # 08-14 吞吐核算后 10→1：100k 条/s 写入下 2 worker 可扛
-                               # 每秒 N_tasks 轮（百任务级别余量足），1s 扫掠成本可忽略。
-                               # 演示/联调可调短，如 0.2。
-  train_queue_size: 8          # 训练队列有界深度，满则跳过下轮（不阻塞不丢配置）
-  infer_queue_size: 32         # 推理队列有界深度
-  train_workers: 1             # 训练 worker 数：重型训练串行，避免抢 torch 全局线程池
-  infer_workers: 2             # 在线检测/预测 worker 数（并行度）
-  train_timeout_s: 300         # 训练类任务单次执行超时上限（s），旧线程退出后可重试
-  infer_timeout_s: 60          # 推理类任务单次执行超时上限（s）
+  interval_seconds: 1          # 扫描启用任务的周期（秒），实际运行间隔还受任务配置和队列影响
+  train_queue_size: 8          # 训练队列容量。队列满时本次不入队，保留任务配置。
+  infer_queue_size: 32         # 推理队列容量
+  train_workers: 1             # 训练工作线程数
+  infer_workers: 2             # 推理工作线程数
+  train_timeout_s: 300         # 训练作业超时（秒）。超时后禁止发布本轮模型和结果。
+  infer_timeout_s: 60          # 推理作业超时（秒）。旧线程退出前该任务不会重复执行。
 
 result_repository:
-  maxlen: 50                   # 每任务结果仓库保留最近多少条（Query 轮询）
+  maxlen: 50                   # 每个任务保留的近期运行结果条数，进程重启后清空
