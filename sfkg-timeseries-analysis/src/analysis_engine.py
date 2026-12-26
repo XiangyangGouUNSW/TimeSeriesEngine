@@ -594,6 +594,7 @@ class AnalysisEngine:
             params["target"] = target
             params["sources"] = sources
             params["relations"] = self._extract_relations_prior(task, target, ids)
+            params["correlations"] = self._correlation_relations(task, target, sources)
         elif method == "HISTORICAL_MATCH":
             # 已确认事件在每轮检测前增量刷新，不计入训练配置。
             params = self.cfg.get("historical_match", {})
@@ -1132,7 +1133,7 @@ class AnalysisEngine:
                 check_active()
                 try:
                     corr_prior = self._get_correlation_prior(
-                        task.project_id, target_id, source_ids, seq_ids)
+                        task, target_id, source_ids, seq_ids)
                 except RunCancelled:
                     raise
                 except Exception as e:
@@ -1614,16 +1615,31 @@ class AnalysisEngine:
                 pairs.add(tuple(sorted((seq_index[src], seq_index[tgt]))))
         return sorted(pairs)
 
-    def _get_correlation_prior(self, project_id: str, target_id: str,
+    @staticmethod
+    def _correlation_relations(task, target_id, source_ids):
+        """仅使用 Service 已为当前目标展开的相关关系，不能用因果关系替代。"""
+        candidates = {}
+        for r in task.semantic_context.relations:
+            if (r.relation_type.upper() == "CORRELATION" and r.relation_id
+                    and r.target_sequence_id == target_id and r.source_sequence_id in source_ids):
+                candidates.setdefault(r.source_sequence_id, set()).add((r.relation_id, r.lag_steps))
+        # 模型每列只能接收一个系数，不能按下发顺序任选一条滞后关系。
+        return {sid: next(iter(pairs)) for sid, pairs in candidates.items() if len(pairs) == 1}
+
+    def _get_correlation_prior(self, task: pb.AnomalyTaskConfig, target_id: str,
                                source_ids: list[str],
                                seq_ids: list[str]) -> dict[int, float] | None:
         """调 C computeBasicStatistics 拿相关性先验，转成 {列索引: 系数}。"""
-        by_id = self.core.get_correlation_vector(target_id, source_ids,
-                                                 project_id=project_id)
+        relations = self._correlation_relations(task, target_id, source_ids)
+        if not relations:
+            return None
+        by_id = self.core.get_correlation_vector(
+            target_id, source_ids, project_id=task.project_id,
+            relation_ids={sid: pair[0] for sid, pair in relations.items()})
         if not by_id:
             return None
         seq_index = {sid: i for i, sid in enumerate(seq_ids)}
-        return {seq_index[sid]: coef for sid, coef in by_id.items() if sid in seq_index}
+        return {seq_index[sid]: coef for sid, coef in by_id.items() if sid in relations}
 
     def _extract_relations_prior(self, task: pb.AnomalyTaskConfig,
                                  target_id: str,
@@ -1837,6 +1853,12 @@ class AnalysisEngine:
             return [], "约束检查失败，风险未核查"
         if satisfied == bool(violations):
             return [], "约束检查结果不一致，风险未核查"
+        # Core 的窗口聚合以右开边界为锚点。对外预警与风险明细应落在曲线末点。
+        for violation in violations:
+            if (timestamps and violation.anchor_time == timestamps[-1] + 1
+                    and any(t.aggregation != cpb.CONSTRAINT_AGGREGATION_SAMPLE
+                            for t in violation.term_values)):
+                violation.anchor_time = timestamps[-1]
         return violations, f"违规 {len(violations)} 条"
 
     def _send_forecast_warning(

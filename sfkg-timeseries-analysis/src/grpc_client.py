@@ -23,6 +23,7 @@ from typing import Any, Callable
 from core_client import (CoreDataClient, coarsest_interval_ms, exclusive_history_end,
                          raw_points_to_aligned)
 from data_types import RawValue, SequenceDataScale, HistoricalDataChunk, AlignedWindow
+from execution import check_active
 
 # 让生成的 stub 可以直接 import（flat 方式，避免生成代码的绝对 import 出问题）
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "generated"))
@@ -62,9 +63,11 @@ class GrpcCoreDataClient(CoreDataClient):
     # ---- 工具 ----
 
     def _check(self, response: Any) -> None:
-        """对齐缺少前导观测时，Core 仍返回可用的部分数据。其他 RPC 仍须成功。"""
-        if (isinstance(response, pb.AlignWindowDataResponse)
-                and response.operation.code == pb.OPERATION_CODE_PARTIAL_SUCCESS):
+        """允许对齐缺测或统计指标不完整时使用 Core 已返回的有效值。"""
+        if (response.operation.code == pb.OPERATION_CODE_PARTIAL_SUCCESS
+                and (isinstance(response, pb.AlignWindowDataResponse)
+                     or (isinstance(response, pb.ComputeStatisticsResponse)
+                         and response.HasField("correlation_vector")))):
             return
         if response.operation.code != pb.OPERATION_CODE_OK:
             raise CoreDataException(
@@ -315,34 +318,52 @@ class GrpcCoreDataClient(CoreDataClient):
         target_sequence_id: str,
         independent_sequence_ids: list[str],
         project_id: str = "",
+        *, relation_ids: dict[str, str] | None = None,
     ) -> dict[str, float] | None:
-        """调 C 的 computeBasicStatistics 拿相关性向量（GCAD 的相关性先验）。
-
-        因变量/自变量通过 alignment_config 的角色（DEPENDENT/INDEPENDENT）告诉 C，
-        C 按角色匹配已注册关系（relation 字段已规范为 source_sequence_id /
-        target_sequence_id），用窗口数据算因变量与每个
-        自变量的 Pearson 相关系数。返回 {independent_sequence_id: coefficient}。
-        """
-        alignment_config = pb.AlignmentConfig(
-            sequences=[
+        """Service 为每对测点注册独立关系。Core 只对已对齐数据按关系计算相关系数。"""
+        pairs = {sid: relation_ids[sid] for sid in independent_sequence_ids
+                 if sid != target_sequence_id and relation_ids and relation_ids.get(sid)}
+        if not pairs:
+            return None
+        scales = {s.sequence_id: s for s in self.get_sequence_data_scale(
+            [target_sequence_id, *pairs], project_id=project_id)}
+        coefficients = {}
+        for sid, relation_id in pairs.items():
+            ids = [target_sequence_id, sid]
+            if any(key not in scales or scales[key].point_count < 2 for key in ids):
+                continue
+            bucket = coarsest_interval_ms(scales[key] for key in ids)
+            if not bucket:
+                continue
+            config = pb.AlignmentConfig(bucket_interval=bucket, sequences=[
                 pb.SequenceAlignmentConfig(
-                    sequence_id=target_sequence_id, role=pb.VARIABLE_ROLE_DEPENDENT),
-            ] + [
-                pb.SequenceAlignmentConfig(
-                    sequence_id=sid, role=pb.VARIABLE_ROLE_INDEPENDENT)
-                for sid in independent_sequence_ids
-            ],
-        )
-        request = pb.ComputeStatisticsRequest(
-            alignment_config=alignment_config,
-            window_query=pb.QueryWindowDataRequest(
-                sequence_ids=[target_sequence_id] + list(independent_sequence_ids),
-                project_id=project_id),
-            project_id=project_id,
-        )
-        resp = self._call(self._stub.computeBasicStatistics, request)
-        cv = resp.correlation_vector
-        return {c.independent_sequence_id: c.coefficient for c in cv.correlations}
+                    sequence_id=key, role=role, aggregation=pb.BUCKET_AGGREGATION_LAST,
+                    fill_method=pb.GAP_FILL_METHOD_PREVIOUS)
+                for key, role in zip(ids, (pb.VARIABLE_ROLE_DEPENDENT, pb.VARIABLE_ROLE_INDEPENDENT))
+            ])
+            try:
+                # 每次只传一条关系，避免同一目标的多个滞后配置冲突。
+                check_active()
+                aligned = self._call(self._stub.alignWindowData, pb.AlignWindowDataRequest(
+                    project_id=project_id, config=config, relation_ids=[relation_id],
+                    window_query=pb.QueryWindowDataRequest(project_id=project_id, sequence_ids=ids)))
+                if len(aligned.aligned_data.samples) < 2:
+                    continue
+                check_active()
+                response = self._call(self._stub.computeBasicStatistics, pb.ComputeStatisticsRequest(
+                    project_id=project_id, relation_id=relation_id, aligned_data=aligned.aligned_data,
+                    alignment_config=config))
+            except CoreDataUnavailable:
+                raise
+            except CoreDataException as exc:
+                logger.info("跳过未能计算相关性的关系 %s: %s", relation_id, exc)
+                continue
+            vector = response.correlation_vector
+            if vector.dependent_sequence_id == target_sequence_id:
+                for item in vector.correlations:
+                    if item.independent_sequence_id == sid and math.isfinite(item.coefficient):
+                        coefficients[sid] = item.coefficient
+        return coefficients or None
 
     def _to_point(self, raw: pb.RawTimeseriesPoint) -> tuple[int, str, RawValue] | None:
         """proto RawTimeseriesPoint → (time, sequence_id, value)。

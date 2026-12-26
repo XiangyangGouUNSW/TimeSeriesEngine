@@ -390,6 +390,7 @@ message IngestDataRequest {
   // The normalized batch is omitted by default to avoid an unnecessary copy.
   bool return_resolved_data = 3;
   string project_id = 4;
+  bool wait_for_storage = 10;
 }
 
 message IngestDataResponse {

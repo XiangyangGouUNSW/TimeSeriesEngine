@@ -39,9 +39,10 @@ def main() -> None:
     core = GrpcCoreDataClient("localhost", 50551)
 
     # 1. 相关性先验
-    corr = core.get_correlation_vector(TARGET, FEATURES)
+    relations = {sid: f"corr-{sid}" for sid in FEATURES}
+    corr = core.get_correlation_vector(TARGET, FEATURES, relation_ids=relations)
     print("[1] get_correlation_vector 相关性先验（因变量 = %s）：" % TARGET)
-    for sid, c in corr.items():
+    for sid, c in (corr or {}).items():
         print(f"    {sid:<14} corr = {c:+.3f}")
     if not corr:
         print("    未返回任何相关性 → 链路异常")
@@ -61,6 +62,9 @@ def main() -> None:
             ),
             # 互耦对：HUFL↔HULL（relation_type 带 COUPLING 标记 + 成对反向，两种识别方式都覆盖）
             relations=[
+                *(pb.SequenceRelation(relation_id=rid, source_sequence_id=sid,
+                                      target_sequence_id=TARGET, relation_type="CORRELATION")
+                  for sid, rid in relations.items()),
                 pb.SequenceRelation(
                     relation_id="rel-ett-ot", target_sequence_id=TARGET,
                     source_sequence_id=FEATURES[0], relation_type="CAUSE",
@@ -79,7 +83,7 @@ def main() -> None:
     engine = AnalysisEngine(core_client=core, result_client=None, config=_cfg())
     target_id, source_ids = engine._extract_roles(task, seq_ids)
     print(f"[2] _extract_roles → 因变量 {target_id}，自变量 {source_ids}")
-    prior = engine._get_correlation_prior("default", target_id, source_ids, seq_ids)
+    prior = engine._get_correlation_prior(task, target_id, source_ids, seq_ids)
     print(f"[3] _get_correlation_prior → 列索引先验 {prior}")
 
     # 4. 互耦对识别（MUTUAL_COUPLING 用）

@@ -48,6 +48,14 @@ class ConstraintEvaluation(unittest.TestCase):
         self.assertFalse(result.risk_findings)
         self.sender.send_event.assert_not_called()
 
+    def test_aggregate_end_is_exclusive_but_warning_uses_last_prediction(self):
+        hit = cpb.ConstraintViolation(constraint_id="avg", anchor_time=102)
+        hit.term_values.add(sequence_id="s", aggregation=cpb.CONSTRAINT_AGGREGATION_AVERAGE)
+        result = self.forecast(satisfied=False, evaluated_count=1, violations=[hit])
+        self.assertEqual(self.rpc.call_args.args[0].window_data.window_end_time, 102)
+        self.assertEqual(result.risk_findings[0].predicted_time_ms, 101)
+        self.assertEqual(self.sender.send_event.call_args.kwargs["event_time_ms"], 101)
+
     def test_contradictory_replies_do_not_generate_warnings(self):
         for count, satisfied, violations in (
                 (0, False, [self.violation]), (0, False, []),
