@@ -5,7 +5,7 @@
   1. 清理旧的模块/接收器进程
   2. 起 webhook 接收器（:18999，收动作请求）
   3. 起规则模块服务（:50054）
-  4. 确保联调规则已注册（按名称幂等，缺了自动注册、动作自动绑定 action_37）
+  4. 确保联调规则已注册（按图谱和名称幂等，缺了自动注册、动作自动绑定 action_39）
   5. 手动自检：invoke 规则 → 打印命中状态 / 查询结果 / 动作回执 / 接收器收到的包
   6. 实时滚动模块日志——刘逸彬灌数据后，这里直接看到
      attribute update received → check done → 动作结果（Ctrl+C 退出并收尾）
@@ -14,7 +14,7 @@
     python tools/lianlian.py
 
 环境变量（可选）：
-    SPARQL_PLATFORM_SCENE_IDS   默认 b5aac391-...（时序测试项目 ID）
+    SPARQL_PLATFORM_SCENE_IDS   默认 a26c42bc-...（时序测试项目 ID）
     SPARQL_PYTHON               起模块服务用的解释器，默认当前解释器
 """
 import json
@@ -28,9 +28,6 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
-os.chdir(ROOT)
-sys.path.insert(0, str(ROOT))
-sys.path.insert(0, str(ROOT / "generated"))
 
 # ── 联调环境标识（sparql/图谱.md，时序测试项目）──────────────
 SCENE = os.environ.get("SPARQL_PLATFORM_SCENE_IDS",
@@ -44,14 +41,25 @@ DEVICE_NAME = "充电桩001"
 ACTION_ID = "action_39"          # 新项目下测试动作（webhook → 本机 :18999）
 RULE_NAME = "电压超限联调"
 # 数值规则：新图谱已是独立三元组，volt > 200 平台端直接求值
-RULE_SPARQL = (
+TRIGGER_IRI = "http://gbuilder.org/knowledge/prop_volt"
+LEGACY_IRI = "http://gbuilder.org/knowledge/property/volt"
+LEGACY_QUERY = (
     "SELECT ?v WHERE {\n"
     '  ?press <http://gbuilder.org/knowledge/has_type> "新能源充电桩" ;\n'
-    "         <http://gbuilder.org/knowledge/property/volt> ?v .\n"
+    f"         <{LEGACY_IRI}> ?v .\n"
     "  FILTER(?v > 200)\n"
     "}"
 )
-TRIGGER_IRI = "http://gbuilder.org/knowledge/property/volt"
+RULE_SPARQL = """SELECT ?v WHERE {
+  ?press <http://gbuilder.org/knowledge/has_type> "新能源充电桩" .
+  { ?press <http://gbuilder.org/knowledge/prop_volt> ?v . }
+  UNION {
+    ?press <http://gbuilder.org/knowledge/property/volt> ?v .
+    OPTIONAL { ?press <http://gbuilder.org/knowledge/prop_volt> ?current . }
+    FILTER(!BOUND(?current))
+  }
+  FILTER(?v > 200)
+}"""
 
 LOG_DIR = ROOT / "logs"
 RULE_SERVER_LOG = LOG_DIR / "rule_server.log"
@@ -107,25 +115,29 @@ def _cleanup(*_args):
     sys.exit(0)
 
 
-signal.signal(signal.SIGINT, _cleanup)
-signal.signal(signal.SIGTERM, _cleanup)
-
-
 # ── 规则就绪（幂等）─────────────────────────────────────────
 
 def _ensure_rule(stub):
     import sparql_rule_pb2 as pb
     for rule in stub.ListRules(pb.ListRulesRequest(project_id=PROJECT)).rules:
-        if rule.name == RULE_NAME:
+        if rule.name == RULE_NAME and rule.graph_id == GRAPH:
             # 保证动作绑定是最新的（幂等）
             detail = stub.GetRule(pb.GetRuleRequest(rule_id=rule.rule_id))
             cfg = pb.RuleConfig()
             cfg.CopyFrom(detail.config)
+            # 只迁移这个工具原先生成的示例，保留手工调整过的查询和触发器。
+            if (cfg.sparql_text == LEGACY_QUERY and len(cfg.trigger_attributes) == 1
+                    and cfg.trigger_attributes[0].property_iri == LEGACY_IRI):
+                cfg.sparql_text = RULE_SPARQL
+                cfg.trigger_attributes[0].property_iri = TRIGGER_IRI
             del cfg.actions[:]
             binding = cfg.actions.add()
             binding.action_id = ACTION_ID
             binding.param_bindings["temperature"] = "v"
-            stub.UpdateRule(pb.UpdateRuleRequest(rule_id=rule.rule_id, config=cfg))
+            ack = stub.UpdateRule(pb.UpdateRuleRequest(rule_id=rule.rule_id, config=cfg))
+            if not ack.success:
+                print(f"[规则] 更新失败: {ack.message}")
+                return None
             print(f"[规则] 已存在并刷新动作绑定: {rule.rule_id}")
             return rule.rule_id
 
@@ -237,4 +249,9 @@ def main():
 
 
 if __name__ == "__main__":
+    os.chdir(ROOT)
+    sys.path.insert(0, str(ROOT))
+    sys.path.insert(0, str(ROOT / "generated"))
+    signal.signal(signal.SIGINT, _cleanup)
+    signal.signal(signal.SIGTERM, _cleanup)
     main()

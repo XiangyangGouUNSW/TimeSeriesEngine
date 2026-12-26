@@ -26,9 +26,11 @@ SPARQL 规则的**第一入口**：平台前端不接受 SPARQL 输入，规则�
 
 1. **设备类型用 `has_type` 字符串**：当前图谱没有 `rdf:type`，设备类型是
    `?press gb:has_type "Equipment"`（`gb:` = `http://gbuilder.org/knowledge/`）；
-2. **属性引用本体属性 IRI**：图谱侧改为独立三元组存储后，属性值以谓词 IRI 形式
-   存在，规则直接引用该 IRI（如 `f:OT ?ot`），数值比较由平台求值
-   （数值需以类型化字面量存储）；当前过渡期 properties_json 形态下数值规则暂不生效；
+2. **新写入的属性使用 `prop_<属性名>`**。例如电压条件写作
+   `?press <http://gbuilder.org/knowledge/prop_volt> ?v . FILTER(?v > 200)`。
+   以这个完整 IRI 注册触发属性后，订阅也能接收 `volt` 和旧 IRI
+   `http://gbuilder.org/knowledge/property/volt`。订阅兼容不会改写查询原文。
+   存量规则若要查询新数据，需要把查询中的旧谓词改成新谓词。
 3. **deviceVar 需显式声明**：自动提取依赖 `rdf:type`，当前图谱无此谓词，注册时
    必须提供 `deviceVar`（如 `press`）；
 4. 规则查询发给平台执行，**必须 SELECT 开头、不能用 PREFIX（写全 IRI）**。

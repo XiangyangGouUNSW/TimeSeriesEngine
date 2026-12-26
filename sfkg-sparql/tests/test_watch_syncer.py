@@ -99,6 +99,33 @@ def test_reconcile_pushes_full_set():
         server.stop(grace=1)
 
 
+def test_gbuilder_subscription_aliases_are_shared_until_last_rule_removed():
+    index = AttributeIndex()
+    syncer = WatchSyncer(index, {"enabled": True})
+    ns = "http://gbuilder.org/knowledge/"
+    current = [{"property_iri": ns + "prop_volt"}]
+    legacy = [{"property_iri": ns + "property/volt"}]
+    aliases = {("g1", p) for p in ("volt", ns + "prop_volt", ns + "property/volt")}
+    index.add_rule("a", current, "g1")
+    syncer.on_rule_added("a", current, "g1")
+    op, refs = syncer._pending.get_nowait()
+    assert op == "watch"
+    assert {(r.graph_id, r.property_iri) for r in refs} == aliases == index.all_watched()
+    index.add_rule("b", legacy, "g1")
+    for graph, prop in aliases:
+        assert index.lookup(graph, prop) == {"a", "b"}
+        assert not index.lookup("g2", prop)
+    assert not index.lookup("g1", "prop_volt")
+    index.remove_rule("a")
+    syncer.on_rule_removed("a", current, "g1")
+    assert syncer._pending.empty()
+    index.remove_rule("b")
+    syncer.on_rule_removed("b", legacy, "g1")
+    op, refs = syncer._pending.get_nowait()
+    assert op == "unwatch"
+    assert {(r.graph_id, r.property_iri) for r in refs} == aliases
+
+
 def test_disabled_syncer_is_noop():
     index = AttributeIndex()
     syncer = WatchSyncer(index, {"enabled": False})

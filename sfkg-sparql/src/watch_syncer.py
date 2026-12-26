@@ -14,6 +14,7 @@ import grpc
 
 import sparql_rule_pb2 as pb
 import sparql_rule_pb2_grpc as pb_grpc
+from src.attribute_index import subscription_keys
 
 LOG = logging.getLogger("sparql.watch_syncer")
 
@@ -48,35 +49,21 @@ class WatchSyncer:
     # ── 规则变更时由 servicer 调用 ─────────────────────────
 
     def on_rule_added(self, rule_id, attributes, graph_id):
-        if not self._enabled:
-            return
-        self._enqueue(("watch", self._attrs_to_pb(attributes, graph_id)))
+        self.on_rule_changed(rule_id, [], attributes, graph_id)
 
     def on_rule_removed(self, rule_id, attributes, graph_id):
+        self.on_rule_changed(rule_id, attributes, [], graph_id)
+
+    def on_rule_changed(self, rule_id, old_attrs, new_attrs, graph_id, old_graph_id=None):
         if not self._enabled:
             return
-        self._enqueue(("unwatch", self._attrs_to_pb(attributes, graph_id)))
-
-    def on_rule_changed(self, rule_id, old_attrs, new_attrs, graph_id):
-        if not self._enabled:
-            return
-        old_set = {a.get("property_iri") for a in old_attrs}
-        new_set = {a.get("property_iri") for a in new_attrs}
-        if old_set - new_set:
-            self._enqueue(("unwatch", self._attrs_to_pb(
-                [{"property_iri": p} for p in old_set - new_set], graph_id)))
-        if new_set - old_set:
-            self._enqueue(("watch", self._attrs_to_pb(
-                [{"property_iri": p} for p in new_set - old_set], graph_id)))
-
-    @staticmethod
-    def _attrs_to_pb(attributes, graph_id):
-        result = []
-        for attr in attributes:
-            result.append(pb.AttributeRef(
-                graph_id=attr.get("graph_id") or graph_id or "",
-                property_iri=attr.get("property_iri") or ""))
-        return result
+        old_set = subscription_keys(old_attrs, old_graph_id or graph_id)
+        new_set = subscription_keys(new_attrs, graph_id)
+        removed = self._index.unused_keys(old_set - new_set)
+        for op, keys in (("unwatch", removed), ("watch", new_set - old_set)):
+            if keys:
+                self._enqueue((op, [pb.AttributeRef(graph_id=g, property_iri=p)
+                                    for g, p in sorted(keys)]))
 
     def _enqueue(self, op):
         try:

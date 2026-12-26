@@ -92,7 +92,7 @@ class SparqlRuleServicer(pb_grpc.SparqlRuleServiceServicer):
         self._index.update_rule(request.rule_id, rule["trigger_attributes"], rule["graph_id"])
         self._syncer.on_rule_changed(
             request.rule_id, old["trigger_attributes"],
-            rule["trigger_attributes"], rule["graph_id"])
+            rule["trigger_attributes"], rule["graph_id"], old_graph_id=old["graph_id"])
         response.success = True
         return response
 

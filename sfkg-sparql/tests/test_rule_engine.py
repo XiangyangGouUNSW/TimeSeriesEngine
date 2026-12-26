@@ -13,6 +13,22 @@ NS = "http://gbuilder.org/ontology/ov_2001/"
 DEVICE = "http://gbuilder.org/knowledge/graph/g_3001/entity/press-04"
 TEMP_IRI = NS + "temperature"
 
+
+def test_voltage_query_prefers_current_value_over_stale_legacy_alarm():
+    from tools.lianlian import LEGACY_IRI, RULE_SPARQL, TRIGGER_IRI
+
+    graph = Graph()
+    device = URIRef(DEVICE)
+    graph.add((device, URIRef("http://gbuilder.org/knowledge/has_type"), Literal("新能源充电桩")))
+    query = build_bound_query(RULE_SPARQL, "press", DEVICE)
+    graph.add((device, URIRef(LEGACY_IRI), Literal(230)))
+    assert [int(row.v) for row in graph.query(query)] == [230]
+    graph.add((device, URIRef(TRIGGER_IRI), Literal(180)))
+    assert not list(graph.query(query))
+    graph.set((device, URIRef(TRIGGER_IRI), Literal(220)))
+    assert [int(row.v) for row in graph.query(query)] == [220]
+
+
 RULE = {
     "rule_id": "rule_1",
     "project_id": "p_1001",
