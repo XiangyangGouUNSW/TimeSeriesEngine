@@ -80,19 +80,38 @@ class AttributeWatchServiceTests {
             assertEquals(AttributeUpdateSource.ATTRIBUTE_UPDATE_SOURCE_TIMESERIES_SYNC,first.getSource());
             for (int i=0;i<2;i++) assertTrue(watch.unwatchAttributes(
                     UnwatchAttributesRequest.newBuilder().addAttributes(ref).build()).getSuccess());
-            service.notifyWritten("g",device,"urn:pressure",1L,124);
+            service.notifyWritten("g",device,"pressure","urn:pressure",1L,124);
             for (int i=0;i<2;i++) assertTrue(watch.watchAttributes(
                     WatchAttributesRequest.newBuilder().addAttributes(ref).build()).getSuccess());
-            service.notifyWritten("other",device,"urn:pressure",1L,125);
-            service.notifyWritten("g",device,"urn:flow",1L,126);
-            service.notifyWritten("g",device,"urn:pressure",Long.MAX_VALUE,127);
-            service.notifyWritten("g",device,"urn:pressure",false,128);
-            service.notifyWritten("g",device,"urn:pressure","123",129);
+            service.notifyWritten("other",device,"pressure","urn:pressure",1L,125);
+            service.notifyWritten("g",device,"flow","urn:flow",1L,126);
+            service.notifyWritten("g",device,"pressure","urn:pressure",Long.MAX_VALUE,127);
+            service.notifyWritten("g",device,"pressure","urn:pressure",false,128);
+            service.notifyWritten("g",device,"pressure","urn:pressure","123",129);
             assertEquals(4, events.size());
             assertEquals(Long.MAX_VALUE, events.get(1).getValue().getInt64Value());
             assertTrue(events.get(2).getValue().hasBoolValue());
             assertFalse(events.get(2).getValue().getBoolValue());
             assertEquals("123",events.get(3).getValue().getStringValue());
+            var predicate = ref.toBuilder().setPropertyIri("http://gbuilder.org/knowledge/prop_pressure").build();
+            var bare = ref.toBuilder().setPropertyIri("pressure").build();
+            var legacy = ref.toBuilder().setPropertyIri("http://gbuilder.org/knowledge/property/pressure").build();
+            instance.setPropertyIri("https://example.org/pump#tsPressure");
+            for (var alias : List.of(predicate, legacy, bare)) {
+                watch.watchAttributes(WatchAttributesRequest.newBuilder().addAttributes(alias).build());
+                point.setTime(point.getTime() + 1);
+                sync.recordPoint(point);
+                sync.flushSamples();
+                assertEquals(alias.getPropertyIri(), events.get(events.size()-1).getPropertyIri());
+                watch.unwatchAttributes(UnwatchAttributesRequest.newBuilder().addAttributes(alias).build());
+            }
+            assertEquals(7, events.size());
+            watch.watchAttributes(WatchAttributesRequest.newBuilder().addAttributes(predicate)
+                    .addAttributes(legacy).addAttributes(bare).build());
+            service.notifyWritten("other",device,"pressure","urn:pressure",1L,130);
+            service.notifyWritten("g",device,"pressure","urn:pressure",1L,131);
+            assertEquals(8, events.size());
+            assertEquals("pressure", events.get(7).getPropertyIri());
         } finally {
             channel.shutdownNow();
             server.shutdownNow();

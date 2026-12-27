@@ -79,8 +79,22 @@ public class AttributeWatchService extends AttributeWatchServiceGrpc.AttributeWa
         response.onCompleted();
     }
 
-    void notifyWritten(String graph, GraphApiClient.Entity device, String property, Object value, long time) {
-        if (!enabled || !watched.contains(new Key(graph, property))) return;
+    // The graph stores the attribute name, while the ontology IRI may use a different local name.
+    // SPARQL indexes both predicate formats under the bare name. Dispatch once per committed write.
+    private String subscribedProperty(String graph, String name, String ontologyIri) {
+        if (watched.contains(new Key(graph, name))) return name;
+        String predicate = GraphApiClient.NS + "prop_" + name;
+        if (watched.contains(new Key(graph, predicate))) return predicate;
+        String legacy = GraphApiClient.NS + "property/" + name;
+        if (watched.contains(new Key(graph, legacy))) return legacy;
+        return watched.contains(new Key(graph, ontologyIri)) ? ontologyIri : null;
+    }
+
+    void notifyWritten(String graph, GraphApiClient.Entity device, String attributeName,
+                       String ontologyIri, Object value, long time) {
+        if (!enabled) return;
+        String property = subscribedProperty(graph, attributeName, ontologyIri);
+        if (property == null) return;
         try {
             var typed = TypedValue.newBuilder();
             if (value instanceof Double d) typed.setDoubleValue(d);

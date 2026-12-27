@@ -264,7 +264,7 @@ public class DeviceGraphSyncService {
                 }
                 if (watches != null) {
                     written.values().forEach(sample -> watches.notifyWritten(sample.graphId(), device,
-                            sample.propertyIri(), sample.value(), sample.time()));
+                            sample.attributeName(), sample.propertyIri(), sample.value(), sample.time()));
                 }
                 LOG.info("Graph sampled attribute update success: graph={} device={} attributes={}",
                         group.getKey().graphId(), group.getKey().deviceName(), group.getValue().size());

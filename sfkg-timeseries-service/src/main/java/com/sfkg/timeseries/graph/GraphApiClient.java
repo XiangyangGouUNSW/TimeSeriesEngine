@@ -28,7 +28,7 @@ import org.springframework.stereotype.Component;
 @Component
 public class GraphApiClient {
     private static final Logger LOG = LoggerFactory.getLogger(GraphApiClient.class);
-    private static final String NS = "http://gbuilder.org/knowledge/";
+    static final String NS = "http://gbuilder.org/knowledge/";
     private static final TypeReference<Map<String, Object>> MAP = new TypeReference<>() {};
     private final GraphApiProperties properties;
     private final ObjectMapper json;
