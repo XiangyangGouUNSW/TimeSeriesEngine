@@ -15,17 +15,32 @@ TEMP_IRI = NS + "temperature"
 
 
 def test_voltage_query_prefers_current_value_over_stale_legacy_alarm():
-    from tools.lianlian import LEGACY_IRI, RULE_SPARQL, TRIGGER_IRI
+    """新/旧谓词共存时优先取新谓词 prop_volt，旧值仅在新谓词缺失时兜底。
+
+    查询为自包含（不依赖 tools/lianlian.py 的可变联调常量）。
+    """
+    legacy_iri = "http://gbuilder.org/knowledge/property/volt"
+    trigger_iri = "http://gbuilder.org/knowledge/prop_volt"
+    rule_sparql = """SELECT ?v WHERE {
+      ?press <http://gbuilder.org/knowledge/has_type> "新能源充电桩" .
+      { ?press <http://gbuilder.org/knowledge/prop_volt> ?v . }
+      UNION {
+        ?press <http://gbuilder.org/knowledge/property/volt> ?v .
+        OPTIONAL { ?press <http://gbuilder.org/knowledge/prop_volt> ?current . }
+        FILTER(!BOUND(?current))
+      }
+      FILTER(?v > 200)
+    }"""
 
     graph = Graph()
     device = URIRef(DEVICE)
     graph.add((device, URIRef("http://gbuilder.org/knowledge/has_type"), Literal("新能源充电桩")))
-    query = build_bound_query(RULE_SPARQL, "press", DEVICE)
-    graph.add((device, URIRef(LEGACY_IRI), Literal(230)))
+    query = build_bound_query(rule_sparql, "press", DEVICE)
+    graph.add((device, URIRef(legacy_iri), Literal(230)))
     assert [int(row.v) for row in graph.query(query)] == [230]
-    graph.add((device, URIRef(TRIGGER_IRI), Literal(180)))
+    graph.add((device, URIRef(trigger_iri), Literal(180)))
     assert not list(graph.query(query))
-    graph.set((device, URIRef(TRIGGER_IRI), Literal(220)))
+    graph.set((device, URIRef(trigger_iri), Literal(220)))
     assert [int(row.v) for row in graph.query(query)] == [220]
 
 

@@ -22,7 +22,7 @@ SPARQL 规则的**第一入口**：平台前端不接受 SPARQL 输入，规则�
 记录：CheckRecord + ActionReceipt 落 SQLite，QueryChecks/GetCheck 查询
 ```
 
-## 规则 SPARQL 写法约定
+## 规则 SPARQL 写法约定（2026-12-26 联调定稿）
 
 1. **设备类型用 `has_type` 字符串**：当前图谱没有 `rdf:type`，设备类型是
    `?press gb:has_type "Equipment"`（`gb:` = `http://gbuilder.org/knowledge/`）；
@@ -31,9 +31,13 @@ SPARQL 规则的**第一入口**：平台前端不接受 SPARQL 输入，规则�
    以这个完整 IRI 注册触发属性后，订阅也能接收 `volt` 和旧 IRI
    `http://gbuilder.org/knowledge/property/volt`。订阅兼容不会改写查询原文。
    存量规则若要查询新数据，需要把查询中的旧谓词改成新谓词。
-3. **deviceVar 需显式声明**：自动提取依赖 `rdf:type`，当前图谱无此谓词，注册时
+3. **字符串字面量一律用双引号**：平台 gStore 不支持单引号字面量
+   （`?p <...has_type> "抽水泵"` 用双引号才匹配，单引号一律 0 行）；
+4. **数值比较平台端原生成立**：数值以类型化字面量存储，
+   `FILTER(?v > 200)` 可直接求值（12-25 后新写入路径已修复）；
+5. **deviceVar 需显式声明**：自动提取依赖 `rdf:type`，当前图谱无此谓词，注册时
    必须提供 `deviceVar`（如 `press`）；
-4. 规则查询发给平台执行，**必须 SELECT 开头、不能用 PREFIX（写全 IRI）**。
+6. 规则查询发给平台执行，**必须 SELECT 开头、不能用 PREFIX（写全 IRI）**，ASK 不被支持。
 
 ## 目录
 

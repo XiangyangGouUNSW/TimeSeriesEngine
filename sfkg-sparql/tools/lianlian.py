@@ -5,7 +5,7 @@
   1. 清理旧的模块/接收器进程
   2. 起 webhook 接收器（:18999，收动作请求）
   3. 起规则模块服务（:50054）
-  4. 确保联调规则已注册（按图谱和名称幂等，缺了自动注册、动作自动绑定 action_39）
+  4. 确保联调规则已注册（按图谱和名称幂等，缺了自动注册、动作自动绑定 action_40）
   5. 手动自检：invoke 规则 → 打印命中状态 / 查询结果 / 动作回执 / 接收器收到的包
   6. 实时滚动模块日志——刘逸彬灌数据后，这里直接看到
      attribute update received → check done → 动作结果（Ctrl+C 退出并收尾）
@@ -14,7 +14,7 @@
     python tools/lianlian.py
 
 环境变量（可选）：
-    SPARQL_PLATFORM_SCENE_IDS   默认 a26c42bc-...（时序测试项目 ID）
+    SPARQL_PLATFORM_SCENE_IDS   默认 b5aac391-...（对 QA 项目均可见的场景）
     SPARQL_PYTHON               起模块服务用的解释器，默认当前解释器
 """
 import json
@@ -29,19 +29,19 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 
-# ── 联调环境标识（sparql/图谱.md，时序测试项目）──────────────
+# ── 联调环境标识（最新 QA 环境：QA抽水泵模板1225）──────────────
 SCENE = os.environ.get("SPARQL_PLATFORM_SCENE_IDS",
-                       "a26c42bc-6e58-496e-ad6f-08e0424a0166")
-PROJECT = "a26c42bc-6e58-496e-ad6f-08e0424a0166"
-GRAPH = "f7195142-9255-4980-abba-134976bb830d"
+                       "b5aac391-4fa1-4fc9-a5d3-c0d34d9605b1")
+PROJECT = "060daa7c-af66-4d10-a43e-71fcf2842443"
+GRAPH = "1e4670e2-fc65-4902-ae15-0ccccf37cd1a"
 ONTO = ""                        # v0 不校验本体版本，留空
 DEVICE_IRI = ("http://gbuilder.org/knowledge/graph/"
-              "f7195142-9255-4980-abba-134976bb830d/entity/bd952e5f985f3516a42d3966")
-DEVICE_NAME = "充电桩001"
-ACTION_ID = "action_39"          # 新项目下测试动作（webhook → 本机 :18999）
-RULE_NAME = "电压超限联调"
-# 数值规则：新图谱已是独立三元组，volt > 200 平台端直接求值
-TRIGGER_IRI = "http://gbuilder.org/knowledge/prop_volt"
+              "1e4670e2-fc65-4902-ae15-0ccccf37cd1a/entity/a2b431a947c8db4c0f99232c")
+DEVICE_NAME = "Pump-P001"
+ACTION_ID = "action_40"          # 抽水泵QA项目下测试动作（webhook → 本机 :18999）
+RULE_NAME = "抽水泵编码联调"
+# 结构规则：最新图谱谓词形态 prop_<属性名>，字符串一律双引号（gStore 不支持单引号）
+TRIGGER_IRI = "http://gbuilder.org/knowledge/prop_deviceCode"
 LEGACY_IRI = "http://gbuilder.org/knowledge/property/volt"
 LEGACY_QUERY = (
     "SELECT ?v WHERE {\n"
@@ -50,16 +50,12 @@ LEGACY_QUERY = (
     "  FILTER(?v > 200)\n"
     "}"
 )
-RULE_SPARQL = """SELECT ?v WHERE {
-  ?press <http://gbuilder.org/knowledge/has_type> "新能源充电桩" .
-  { ?press <http://gbuilder.org/knowledge/prop_volt> ?v . }
-  UNION {
-    ?press <http://gbuilder.org/knowledge/property/volt> ?v .
-    OPTIONAL { ?press <http://gbuilder.org/knowledge/prop_volt> ?current . }
-    FILTER(!BOUND(?current))
-  }
-  FILTER(?v > 200)
-}"""
+RULE_SPARQL = (
+    "SELECT ?code WHERE {\n"
+    '  ?press <http://gbuilder.org/knowledge/has_type> "抽水泵" ;\n'
+    "         <http://gbuilder.org/knowledge/prop_deviceCode> ?code .\n"
+    "}"
+)
 
 LOG_DIR = ROOT / "logs"
 RULE_SERVER_LOG = LOG_DIR / "rule_server.log"
@@ -133,7 +129,7 @@ def _ensure_rule(stub):
             del cfg.actions[:]
             binding = cfg.actions.add()
             binding.action_id = ACTION_ID
-            binding.param_bindings["temperature"] = "v"
+            binding.param_bindings["temperature"] = "code"
             ack = stub.UpdateRule(pb.UpdateRuleRequest(rule_id=rule.rule_id, config=cfg))
             if not ack.success:
                 print(f"[规则] 更新失败: {ack.message}")
@@ -143,12 +139,12 @@ def _ensure_rule(stub):
 
     cfg = pb.RuleConfig(
         project_id=PROJECT, graph_id=GRAPH, ontology_version_id=ONTO,
-        name=RULE_NAME, description="联调规则：volt > 200 的充电桩",
+        name=RULE_NAME, description="联调规则：查抽水泵设备编码",
         sparql_text=RULE_SPARQL, device_var="press",
         trigger_attributes=[pb.TriggerAttribute(property_iri=TRIGGER_IRI)],
         actions=[pb.ActionBinding(
             action_id=ACTION_ID,
-            param_bindings={"temperature": "v"})],
+            param_bindings={"temperature": "code"})],
         mode=pb.RULE_MODE_BOTH, enabled=True)
     resp = stub.RegisterRule(pb.RegisterRuleRequest(config=cfg))
     if not resp.success:
