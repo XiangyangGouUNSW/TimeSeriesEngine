@@ -21,6 +21,11 @@ public class DerivedSequenceCatalog {
         return store.readAll().stream().anyMatch(e -> e.project().equals(project) && e.id().equals(id));
     }
 
+    public synchronized List<DerivedSeriesConfigItem> list(String project) {
+        return store.readAll().stream().filter(e -> e.project().equals(project))
+                .map(Entry::config).toList();
+    }
+
     public synchronized void save(DerivedSeriesConfigSaveRequest request) {
         var ids = new HashSet<String>();
         request.getItems().forEach(item -> ids.add(item.getDerivedSequenceId()));

@@ -63,6 +63,13 @@ public class TimeseriesEventServiceImpl implements TimeseriesEventService {
     }
 
     @Override
+    public List<com.sfkg.timeseries.service.PointEvents.Result> eventsByPoints(
+            com.sfkg.timeseries.dto.PointEventsRequest request) {
+        cacheManager.ensureTableLoaded(CachedTable.EVENT);
+        return com.sfkg.timeseries.service.PointEvents.match(request, memoryCache.listEvents(request.getProjectId()));
+    }
+
+    @Override
     public List<EventListVO> listEvents(EventQueryRequest request) {
         cacheManager.ensureTableLoaded(CachedTable.EVENT);
         List<TimeseriesEvent> source = request != null && request.getProjectId() != null

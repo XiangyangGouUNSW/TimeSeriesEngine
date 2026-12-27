@@ -30,6 +30,12 @@ public class TimeseriesEventController {
         this.eventService = eventService;
     }
 
+    @PostMapping("/by-points")
+    public ApiResult<List<com.sfkg.timeseries.service.PointEvents.Result>> eventsByPoints(
+            @RequestBody com.sfkg.timeseries.dto.PointEventsRequest request) {
+        return returnSuccess("point event query success", eventService.eventsByPoints(request));
+    }
+
     @GetMapping(produces = MediaType.APPLICATION_JSON_VALUE)
     public ApiResult<List<EventListVO>> listEvents(@RequestAttribute("businessProject") String projectId) {
         var request = new EventQueryRequest();

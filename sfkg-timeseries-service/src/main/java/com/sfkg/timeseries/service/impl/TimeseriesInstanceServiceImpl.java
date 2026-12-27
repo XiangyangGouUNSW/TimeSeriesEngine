@@ -49,6 +49,8 @@ public class TimeseriesInstanceServiceImpl implements TimeseriesInstanceService 
 
     private final TimeseriesInstanceConfigMapper instanceConfigMapper;
     private final TimeseriesMemoryCache memoryCache;
+    @org.springframework.beans.factory.annotation.Autowired
+    private com.sfkg.timeseries.access.MeasurementMetadata metadata;
     private final TimeseriesCacheManager cacheManager;
     private final TimeseriesCoreGrpcClient coreGrpcClient;
     private DeviceGraphSyncService graphSync;
@@ -239,10 +241,22 @@ public class TimeseriesInstanceServiceImpl implements TimeseriesInstanceService 
                 && !request.getProjectId().isBlank()
                 ? memoryCache.listInstanceConfigs(request.getProjectId())
                 : memoryCache.listInstanceConfigs();
-        return source.stream()
-                .filter(entity -> matches(request, entity))
-                .map(this::toVO)
-                .collect(Collectors.toList());
+        var result = source.stream().filter(entity -> matches(request, entity))
+                .map(this::toVO).collect(Collectors.toList());
+        if (metadata != null && !result.isEmpty()) {
+            var grouped = result.stream().collect(Collectors.groupingBy(InstanceConfigVO::getProjectId));
+            grouped.forEach((project, rows) -> {
+                var info = metadata.describe(project, memoryCache.listInstanceConfigs(project));
+                for (var row : rows) {
+                    var m = info.get(row.getSequenceId());
+                    if (m != null) {
+                        row.setUnit(m.unit());
+                        row.setSamplingIntervalMs(m.interval());
+                    }
+                }
+            });
+        }
+        return result;
     }
 
     @Override

@@ -22,6 +22,8 @@ public class InstanceConfigVO {
     private String graphId;
     private String timeseriesNodeId;
     private String dataSourceId;
+    private String unit;
+    private Long samplingIntervalMs;
     private String accessStatus;
     private String dataType;
     private String seriesKind;

@@ -11,6 +11,8 @@ public interface TimeseriesEventService {
 
     List<EventListVO> listEvents(EventQueryRequest request);
 
+    List<PointEvents.Result> eventsByPoints(com.sfkg.timeseries.dto.PointEventsRequest request);
+
     EventDetailVO getEventDetail(String eventId);
 
     EventDetailVO getEventDetail(String projectId, String eventId);

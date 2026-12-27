@@ -121,7 +121,17 @@ public class TimeseriesDataServiceImpl implements TimeseriesDataService {
     @Override
     public HistoryDataVO queryHistoryData(HistoryDataQueryRequest request) {
         validateHistoryQuery(request);
-        return coreGrpcClient.queryHistoryData(request);
+        var data = coreGrpcClient.queryHistoryData(request);
+        if (data.getPoints() == null) data.setPoints(java.util.List.of());
+        if (!data.getPoints().isEmpty()) {
+            cacheManager.ensureTableLoaded(CachedTable.INSTANCE_CONFIG);
+            var sources = new java.util.HashMap<String,String>();
+            for (var config : memoryCache.listInstanceConfigs(request.getProjectId())) {
+                sources.put(config.getSequenceId(), config.getDataSourceId());
+            }
+            for (var point : data.getPoints()) point.setDataSourceId(sources.get(point.getSequenceId()));
+        }
+        return data;
     }
 
     @Override

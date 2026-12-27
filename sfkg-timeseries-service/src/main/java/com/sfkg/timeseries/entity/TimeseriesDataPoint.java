@@ -13,4 +13,5 @@ public class TimeseriesDataPoint {
     private BigDecimal value;
     private String valueType;
     private Object rawValue;
+    private String dataSourceId;
 }

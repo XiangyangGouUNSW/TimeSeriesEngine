@@ -31,6 +31,12 @@ public class TimeseriesDerivedSeriesController {
         this.validator = validator;
     }
 
+    @org.springframework.web.bind.annotation.GetMapping
+    public ApiResult<java.util.List<DerivedSeriesConfigSaveRequest.DerivedSeriesConfigItem>> list(
+            @org.springframework.web.bind.annotation.RequestAttribute("businessProject") String project) {
+        return returnSuccess("derived series query success", derivedSequences.list(project));
+    }
+
     @PostMapping(consumes = MediaType.APPLICATION_JSON_VALUE, produces = MediaType.APPLICATION_JSON_VALUE)
     public ApiResult<Void> syncDerivedSeries(@RequestBody DerivedSeriesConfigSaveRequest request) {
         if (request == null) {

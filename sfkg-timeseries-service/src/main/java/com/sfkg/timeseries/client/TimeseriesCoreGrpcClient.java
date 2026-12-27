@@ -106,6 +106,8 @@ public class TimeseriesCoreGrpcClient {
 
     @org.springframework.beans.factory.annotation.Autowired(required = false)
     private DeviceSamples deviceSamples;
+    @org.springframework.beans.factory.annotation.Autowired
+    private com.sfkg.timeseries.access.MeasurementMetadata metadata;
     private final GrpcChannelRegistry channelRegistry;
     private final TimeseriesConstraintExpansionResolver constraintExpansionResolver;
     private final TimeseriesRelationExpansionResolver relationExpansionResolver;
@@ -707,6 +709,9 @@ public class TimeseriesCoreGrpcClient {
                         && resp.getStorageResult().getFailedCount() == 0
                         && resp.getStorageResult().getSuccessCount() == req.getPointsCount();
             }
+            if (metadata != null && success && op.getCode() == OperationCode.OPERATION_CODE_OK) {
+                for (var p : req.getPointsList()) metadata.observe(p.getProjectId(), p.getSequenceId(), p.getTime());
+            }
             LOG.info("[{}] <- ingestData code={} success={} failed={} msg={}",
                     SERVICE_NAME, op.getCode(), op.getSuccessCount(), op.getFailedCount(), op.getMessage());
             return SyncResult.of(success, op.getMessage());
@@ -756,6 +761,18 @@ public class TimeseriesCoreGrpcClient {
             reqBuilder.setGranularity(request.getGranularity());
         }
         reqBuilder.setProjectId(nullToEmpty(request.getProjectId()));
+        // The detail RPC has scalar bounds. Resolve missing bounds using the optional overview filters.
+        if (request.getStartTime() == null || request.getEndTime() == null) {
+            var overview = queryHistoryOverview(request);
+            if (!(overview.get("firstTime") instanceof Long first) || !(overview.get("lastTime") instanceof Long last)) {
+                var empty = new HistoryDataVO();
+                empty.setProjectId(request.getProjectId());
+                empty.setPoints(List.of());
+                return empty;
+            }
+            if (request.getStartTime() == null) reqBuilder.setStartTime(first);
+            if (request.getEndTime() == null) reqBuilder.setEndTime(Math.addExact(last, 1));
+        }
         QueryHistoryDataRequest req = reqBuilder.build();
         LOG.info("[{}] -> queryHistoryData seqs={} at {}", SERVICE_NAME, req.getSequenceIdsList(), address);
 
@@ -771,13 +788,18 @@ public class TimeseriesCoreGrpcClient {
                     SERVICE_NAME, op.getCode(), resp.getData().getPointsCount());
 
             HistoryDataVO vo = new HistoryDataVO();
+            vo.setProjectId(request.getProjectId());
             vo.setPoints(List.of());
             vo.setProjectId(request.getProjectId());
             if (resp.hasData() && resp.getData().getPointsCount() > 0) {
                 String firstSeq = resp.getData().getPoints(0).getSequenceId();
                 vo.setSequenceId(firstSeq);
                 vo.setPoints(resp.getData().getPointsList().stream()
-                        .map(this::toDataPoint)
+                        .map(point -> {
+                            if (metadata != null && request.getGranularity() == null)
+                                metadata.observe(request.getProjectId(),point.getSequenceId(),point.getTime());
+                            return toDataPoint(point);
+                        })
                         .collect(java.util.stream.Collectors.toList()));
             }
             return vo;
@@ -859,10 +881,17 @@ public class TimeseriesCoreGrpcClient {
             result.put("columnNames", overview.getColumnNamesList());
             result.put("firstTime", overview.hasFirstTime() ? overview.getFirstTime() : null);
             result.put("lastTime", overview.hasLastTime() ? overview.getLastTime() : null);
+            var info = metadata == null ? null : metadata.describe(request.getProjectId(),
+                    memoryCache.listInstanceConfigs(request.getProjectId()));
             result.put("series", overview.getSeriesList().stream().map(s -> {
                 Map<String, Object> m = new java.util.LinkedHashMap<>();
                 m.put("sequenceId", s.getSequenceId());
                 m.put("pointCount", s.getPointCount());
+                var meta = info == null ? null : info.get(s.getSequenceId());
+                if (meta != null && meta.unit() != null) m.put("unit",meta.unit());
+                Long interval = meta == null ? null : meta.interval();
+                if (interval == null && metadata != null) interval = metadata.median(request.getProjectId(),s.getSequenceId());
+                if (interval != null) m.put("samplingIntervalMs",interval);
                 m.put("firstTime", s.hasFirstTime() ? s.getFirstTime() : null);
                 m.put("lastTime", s.hasLastTime() ? s.getLastTime() : null);
                 return m;
@@ -917,10 +946,18 @@ public class TimeseriesCoreGrpcClient {
                         pm.put("time", p.getTime());
                         if (p.hasValue()) {
                             TimeseriesValue v = p.getValue();
-                            switch (v.getKindCase()) {
-                                case DOUBLE_VALUE -> pm.put("value", v.getDoubleValue());
-                                case INT64_VALUE -> pm.put("value", v.getInt64Value());
-                                default -> pm.put("value", 0);
+                            Object raw = switch (v.getKindCase()) {
+                                case DOUBLE_VALUE -> v.getDoubleValue();
+                                case INT64_VALUE -> v.getInt64Value();
+                                case BOOL_VALUE -> v.getBoolValue();
+                                case STRING_VALUE -> v.getStringValue();
+                                default -> null;
+                            };
+                            if (raw != null) {
+                                pm.put("valueType",v.getKindCase().name().replace("_VALUE",""));
+                                pm.put("rawValue",raw);
+                                if (raw instanceof Number) pm.put("value",raw);
+                                if (metadata != null) metadata.observe(request.getProjectId(),seq.getSequenceId(),p.getTime());
                             }
                         }
                         return pm;
