@@ -46,9 +46,8 @@ if [[ -z "${core_bin}" ]]; then
 fi
 core_session="${SFKG_CORE_TMUX_SESSION:-sfkg-core}"
 tdengine_session="${SFKG_TDENGINE_TMUX_SESSION:-sfkg-tdengine}"
-core_port="${SFKG_CORE_PORT:-50051}"
 taos_port="${SFKG_TAOS_PORT:-6030}"
-core_address="${SFKG_CORE_ADDRESS:-0.0.0.0:${core_port}}"
+core_address="${SFKG_CORE_ADDRESS:-0.0.0.0:${SFKG_CORE_PORT:-50051}}"
 constraint_receiver="${SFKG_CONSTRAINT_RESULT_RECEIVER_ADDRESS:-127.0.0.1:9105}"
 assume_yes=false
 
@@ -64,6 +63,7 @@ exact confirmation: DELETE ALL sfkg_timeseries PROJECTS
 
 Environment overrides:
   SFKG_CORE_BIN, SFKG_CORE_PORT, SFKG_CORE_ADDRESS
+    SFKG_CORE_ADDRESS takes precedence over SFKG_CORE_PORT.
   SFKG_TAOS_ROOT, SFKG_TAOS_BIN, SFKG_TAOSD_BIN, SFKG_TAOS_CONFIG_DIR, SFKG_TAOS_LIB_DIR, SFKG_TAOS_PORT
   SFKG_CONSTRAINT_RESULT_RECEIVER_ADDRESS
   SFKG_CORE_TMUX_SESSION, SFKG_TDENGINE_TMUX_SESSION
@@ -90,6 +90,28 @@ while (( $# > 0 )); do
             ;;
     esac
 done
+
+# Use the same TCP endpoint for startup and probes, including explicit binds.
+core_host=""
+if [[ "${core_address}" =~ ^\[([^]]+)\]:([0-9]+)$ ]]; then
+    core_host="${BASH_REMATCH[1]}"
+    core_port="${BASH_REMATCH[2]}"
+elif [[ "${core_address}" =~ ^([^:]*):([0-9]+)$ ]]; then
+    core_host="${BASH_REMATCH[1]}"
+    core_port="${BASH_REMATCH[2]}"
+else
+    echo "expected a TCP Core address (host:port or [IPv6]:port): ${core_address}" >&2
+    exit 2
+fi
+if [[ ! "${core_port}" =~ ^[0-9]{1,5}$ ]] ||
+   (( 10#${core_port} < 1 || 10#${core_port} > 65535 )); then
+    echo "Core port must be between 1 and 65535: ${core_port}" >&2
+    exit 2
+fi
+case "${core_host}" in
+    ""|0.0.0.0|\*) core_host=127.0.0.1 ;;
+    ::) core_host=::1 ;;
+esac
 
 for command in tmux nc pgrep; do
     if ! command -v "${command}" >/dev/null 2>&1; then
@@ -135,24 +157,24 @@ core_command="$(build_tmux_command env -u grpc_proxy -u http_proxy -u https_prox
     "SFKG_TIMESERIES_CORE_ADDRESS=${core_address}" "${core_bin}" "${core_address}")"
 
 check_or_prepare_session() {
-    local session="$1" expected="$2" command="$3" port="$4" start
+    local session="$1" expected="$2" command="$3" port="$4" host="${5:-127.0.0.1}" start
     if tmux has-session -t "${session}" 2>/dev/null; then
         start="$(tmux display-message -pt "${session}:0.0" '#{pane_start_command}' 2>/dev/null || true)"
         if [[ "${start}" == *"${expected}"* ]]; then
             tmux set-window-option -t "${session}:0" remain-on-exit on
-            if ! nc -z -w 1 127.0.0.1 "${port}" >/dev/null 2>&1; then
+            if ! nc -z -w 1 "${host}" "${port}" >/dev/null 2>&1; then
                 tmux respawn-pane -k -t "${session}:0.0"
             fi
             return 0
         fi
-        if nc -z -w 1 127.0.0.1 "${port}" >/dev/null 2>&1; then
+        if nc -z -w 1 "${host}" "${port}" >/dev/null 2>&1; then
             echo "${session} exists but does not own port ${port}; refusing to replace it" >&2
             return 1
         fi
         tmux set-window-option -t "${session}:0" remain-on-exit on
         tmux respawn-pane -k -t "${session}:0.0" "${command}"
     else
-        if nc -z -w 1 127.0.0.1 "${port}" >/dev/null 2>&1; then
+        if nc -z -w 1 "${host}" "${port}" >/dev/null 2>&1; then
             echo "port ${port} is already active outside tmux session ${session}; refusing to stop an unmanaged service" >&2
             return 1
         fi
@@ -167,9 +189,9 @@ export SFKG_TAOS_CONFIG_DIR="${taos_config_dir}"
 export SFKG_TAOS_LIB_DIR="${taos_lib_dir}"
 
 wait_for_port_state() {
-    local port="$1" desired="$2" label="$3"
+    local port="$1" desired="$2" label="$3" host="$4"
     for _ in $(seq 1 60); do
-        if nc -z -w 1 127.0.0.1 "${port}" >/dev/null 2>&1; then
+        if nc -z -w 1 "${host}" "${port}" >/dev/null 2>&1; then
             if [[ "${desired}" == "open" ]]; then
                 echo "${label} port ${port} is ready"
                 return 0
@@ -225,8 +247,8 @@ restore_stopped_tdengine() {
 }
 
 tdengine_was_stopped=false
-if nc -z -w 1 127.0.0.1 "${core_port}" >/dev/null 2>&1; then
-    check_or_prepare_session "${core_session}" "${core_bin}" "${core_command}" "${core_port}"
+if nc -z -w 1 "${core_host}" "${core_port}" >/dev/null 2>&1; then
+    check_or_prepare_session "${core_session}" "${core_bin}" "${core_command}" "${core_port}" "${core_host}"
 fi
 if taos_is_healthy; then
     check_or_prepare_session "${tdengine_session}" "${taosd_bin}" "${tdengine_command}" "${taos_port}"
@@ -265,9 +287,13 @@ if [[ "${assume_yes}" != true ]]; then
 fi
 
 echo "Stopping Core before clearing history..."
-if nc -z -w 1 127.0.0.1 50051 >/dev/null 2>&1; then
+if nc -z -w 1 "${core_host}" "${core_port}" >/dev/null 2>&1; then
+    check_or_prepare_session "${core_session}" "${core_bin}" "${core_command}" "${core_port}" "${core_host}"
     tmux send-keys -t "${core_session}:0.0" C-c
-    wait_for_port_state 50051 closed Core
+    wait_for_port_state "${core_port}" closed Core "${core_host}"
+elif [[ "$(tmux display-message -pt "${core_session}:0.0" '#{pane_dead}' 2>/dev/null || true)" == 0 ]]; then
+    echo "Core tmux pane is active but ${core_address} is not reachable; refusing to clear history" >&2
+    exit 1
 else
     echo "Core is already stopped"
 fi
@@ -283,7 +309,7 @@ check_or_prepare_session "${tdengine_session}" "${taosd_bin}" "${tdengine_comman
 wait_for_taos
 
 echo "Starting Core..."
-check_or_prepare_session "${core_session}" "${core_bin}" "${core_command}" "${core_port}"
-wait_for_port_state "${core_port}" open Core
+check_or_prepare_session "${core_session}" "${core_bin}" "${core_command}" "${core_port}" "${core_host}"
+wait_for_port_state "${core_port}" open Core "${core_host}"
 
-echo "Cleanup and restart completed. TDengine port: 6030; Core port: 50051."
+echo "Cleanup and restart completed. TDengine port: ${taos_port}; Core port: ${core_port}."
