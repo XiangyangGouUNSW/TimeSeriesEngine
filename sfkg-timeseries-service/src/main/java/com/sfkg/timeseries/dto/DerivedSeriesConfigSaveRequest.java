@@ -16,6 +16,7 @@ public class DerivedSeriesConfigSaveRequest {
         private LinearCombinationDTO linearCombination;
         private DerivedExpressionDTO expression;
         private MovingAverageDTO movingAverage;
+        private WindowAggregationDTO windowAggregation;
     }
 
     @Data
@@ -23,6 +24,18 @@ public class DerivedSeriesConfigSaveRequest {
         private String sequenceId;
         private Long windowMs;
         private Integer minSamples;
+    }
+
+    public enum WindowFunction {
+        AVERAGE, MAXIMUM, MINIMUM, COUNT, LATEST, RATE
+    }
+
+    @Data
+    public static class WindowAggregationDTO {
+        private String sequenceId;
+        private Long windowMs;
+        private Integer minSamples;
+        private WindowFunction aggregation;
     }
 
     @Data

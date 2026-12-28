@@ -58,7 +58,8 @@ public class DerivedSeriesConfigValidator {
             }
             int formulas = (item.getLinearCombination() == null ? 0 : 1)
                     + (item.getExpression() == null ? 0 : 1)
-                    + (item.getMovingAverage() == null ? 0 : 1);
+                    + (item.getMovingAverage() == null ? 0 : 1)
+                    + (item.getWindowAggregation() == null ? 0 : 1);
             if (formulas != 1) {
                 throw new BusinessException("derived series must provide exactly one expression form: " + id);
             }
@@ -71,17 +72,27 @@ public class DerivedSeriesConfigValidator {
                 validateLinearCombination(projectId, item.getDerivedSequenceId(), item.getLinearCombination(), derivedIds, sources);
             } else if (item.getMovingAverage() != null) {
                 var average = item.getMovingAverage();
-                if (average.getWindowMs() == null || average.getWindowMs() <= 0
-                        || (average.getMinSamples() != null && average.getMinSamples() <= 0)) {
-                    throw new BusinessException("movingAverage requires a positive windowMs and minSamples");
-                }
+                validateWindow(average.getWindowMs(), average.getMinSamples());
                 validateSource(projectId, item.getDerivedSequenceId(), average.getSequenceId(), derivedIds, sources);
+            } else if (item.getWindowAggregation() != null) {
+                var window = item.getWindowAggregation();
+                if (window.getAggregation() == null) {
+                    throw new BusinessException("windowAggregation requires an aggregation function");
+                }
+                validateWindow(window.getWindowMs(), window.getMinSamples());
+                validateSource(projectId, item.getDerivedSequenceId(), window.getSequenceId(), derivedIds, sources);
             } else {
                 validateExpression(projectId, item.getDerivedSequenceId(), item.getExpression(), derivedIds, sources);
             }
             dependencies.put(item.getDerivedSequenceId(), sources);
         }
         validateNoCycle(dependencies);
+    }
+
+    private static void validateWindow(Long windowMs, Integer minSamples) {
+        if (windowMs == null || windowMs <= 0 || (minSamples != null && minSamples <= 0)) {
+            throw new BusinessException("window aggregation requires positive windowMs and minSamples");
+        }
     }
 
     private void validateLinearCombination(String projectId, String derivedId,

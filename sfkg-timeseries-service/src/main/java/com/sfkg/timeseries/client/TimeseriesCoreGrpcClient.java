@@ -486,6 +486,14 @@ public class TimeseriesCoreGrpcClient {
                         .setSequenceId(average.getSequenceId()).setWindowMs(average.getWindowMs())
                         .setMinSamples(average.getMinSamples() == null ? 1 : average.getMinSamples()));
             }
+            if (item.getWindowAggregation() != null) {
+                var window = item.getWindowAggregation();
+                cb.setWindowAggregation(com.sfkg.timeseries.grpc.WindowAggregationConfig.newBuilder()
+                        .setSequenceId(window.getSequenceId()).setWindowMs(window.getWindowMs())
+                        .setMinSamples(window.getMinSamples() == null ? 1 : window.getMinSamples())
+                        .setAggregation(com.sfkg.timeseries.grpc.ConstraintAggregation.valueOf(
+                                "CONSTRAINT_AGGREGATION_" + window.getAggregation().name())));
+            }
             b.addItems(cb.build());
         }
         LOG.info("[{}] -> syncDerivedSeriesConfigs count={} at {}", SERVICE_NAME, b.getItemsCount(), address);

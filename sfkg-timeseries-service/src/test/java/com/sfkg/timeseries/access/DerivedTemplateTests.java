@@ -57,6 +57,19 @@ class DerivedTemplateTests {
         assertThrows(BusinessException.class, () -> DerivedFormula.resolve(raw, List.of(config)));
     }
 
+    @Test void resolvesWindowAggregationAndRejectsSample() throws Exception {
+        var raw = JSON.readTree("{\"p\":{\"dataType\":\"DOUBLE\",\"seriesKind\":\"CONTINUOUS\"}}");
+        var config = template();
+        var formula = (ObjectNode) config.remove("movingAverage");
+        config.set("windowAggregation", formula.put("aggregation", "MAXIMUM"));
+        var item = DerivedFormula.resolve(raw, List.of(config)).get("p_avg").item("out", Map.of("p", "p1"));
+        assertEquals("p1", item.getWindowAggregation().getSequenceId());
+        assertEquals(DerivedSeriesConfigSaveRequest.WindowFunction.MAXIMUM,
+                item.getWindowAggregation().getAggregation());
+        formula.put("aggregation", "SAMPLE");
+        assertThrows(BusinessException.class, () -> DerivedFormula.resolve(raw, List.of(config)));
+    }
+
     private String device(AccessCatalog catalog, String key) {
         return catalog.createDevice("demo", new HashMap<>(Map.of("deviceKey", key, "productKey", "pump")))
                 .path("id").asText();

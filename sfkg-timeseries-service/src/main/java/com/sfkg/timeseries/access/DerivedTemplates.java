@@ -37,7 +37,7 @@ class DerivedTemplates {
         synchronized (catalog) {
             var old = id==null ? null : get(project,id);
             var allowed = Set.of("productKey","key","name","unit","propertyIri","description","kind",
-                    "seriesKind","dataType","status","linearCombination","movingAverage");
+                    "seriesKind","dataType","status","linearCombination","movingAverage","windowAggregation");
             body.fieldNames().forEachRemaining(k -> require(allowed.contains(k),"不支持的字段：" + k));
             String product = field(body,"productKey"), key = field(body,"key");
             require(key.matches("[A-Za-z_][A-Za-z0-9_]{0,127}"),"派生属性键格式错误");

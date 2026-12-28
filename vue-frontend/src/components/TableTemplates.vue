@@ -10,10 +10,14 @@ const paths = {
   anomaly: 'anomaly-task-templates',
   forecast: 'forecast-task-templates',
 }
-const kinds = { derived: '滑动均值', anomaly: '异常检测', forecast: '时序预测' }
+const kinds = { derived: '窗口聚合', anomaly: '异常检测', forecast: '时序预测' }
 const kind = ref('derived')
 const rows = ref([])
 const form = ref(null)
+const aggregations = {
+  AVERAGE: '平均值', MAXIMUM: '最大值', MINIMUM: '最小值',
+  COUNT: '计数', LATEST: '最新值', RATE: '变化率',
+}
 const methods = ['CONSTRAINT_CHECK', 'DISCRETE_OUTLIER', 'TREND_SHIFT', 'CAUSAL_PATTERN', 'MUTUAL_COUPLING', 'HISTORICAL_MATCH']
 const attributes = computed(() => Object.entries(props.table.attributes))
 const numeric = computed(() => attributes.value.filter(([, a]) =>
@@ -31,14 +35,16 @@ async function select(value) {
   await reload()
 }
 function edit(row) {
+  const window = row?.windowAggregation ?? row?.movingAverage
   form.value = {
     templateId: row?.templateId,
     name: row?.templateName ?? row?.name ?? '',
     status: row?.status ?? 'ENABLED',
     key: row?.key ?? '',
-    source: row?.movingAverage?.key ?? '',
-    windowMs: row?.movingAverage?.windowMs ?? 300000,
-    minSamples: row?.movingAverage?.minSamples ?? 1,
+    source: window?.key ?? '',
+    windowMs: window?.windowMs ?? 300000,
+    minSamples: window?.minSamples ?? 1,
+    aggregation: window?.aggregation ?? 'AVERAGE',
     targets: [...(row?.forecastAttributeKeys ?? row?.attributeKeys ?? [])],
     features: [...(row?.featureAttributeKeys ?? [])],
     methods: [...(row?.methods ?? [])],
@@ -55,8 +61,10 @@ function submit() {
     for (const key of ['unit', 'propertyIri', 'description']) {
       if (row?.[key] != null) body[key] = row[key]
     }
-    Object.assign(body, { key: f.key, name: f.name,
-      movingAverage: { key: f.source, windowMs: f.windowMs, minSamples: f.minSamples } })
+    const window = { key: f.source, windowMs: f.windowMs, minSamples: f.minSamples }
+    Object.assign(body, { key: f.key, name: f.name })
+    if (row?.movingAverage && f.aggregation === 'AVERAGE') body.movingAverage = window
+    else body.windowAggregation = { ...window, aggregation: f.aggregation }
   } else {
     for (const key of ['runIntervalSeconds', 'minimumPoints', 'warningRule',
       ...(kind.value === 'forecast' ? ['observationWindowMs'] : ['contextLength', 'slideStepMs', 'historyStartTime', 'historyEndTime'])]) {
@@ -88,7 +96,7 @@ function submit() {
       <tbody><tr v-for="row in rows" :key="row.templateId">
         <td>{{ row.templateName || row.name || row.key }}</td><td>{{ row.status }}</td>
         <td>{{ row.createdCount }} / {{ row.deviceCount }}</td>
-        <td><button v-if="row.status !== 'DELETING' && (kind !== 'derived' || row.movingAverage)"
+        <td><button v-if="row.status !== 'DELETING' && (kind !== 'derived' || row.movingAverage || row.windowAggregation)"
           :disabled="loading" @click="edit(row)">编辑</button></td>
       </tr></tbody>
     </table>
@@ -101,6 +109,11 @@ function submit() {
         <label>源测点
           <select v-model="form.source" required><option value="">请选择</option>
             <option v-for="[key, attr] in numeric" :key="key" :value="key">{{ attr.name || key }}</option>
+          </select>
+        </label>
+        <label>聚合方式
+          <select v-model="form.aggregation">
+            <option v-for="(label, value) in aggregations" :key="value" :value="value">{{ label }}</option>
           </select>
         </label>
         <label>窗口（毫秒） <input v-model.number="form.windowMs" type="number" min="1" required /></label>
