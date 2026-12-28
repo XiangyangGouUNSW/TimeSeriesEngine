@@ -364,13 +364,14 @@ struct DerivedLinearCombination {
     double bias{};
 };
 
-struct MovingAverage {
+struct DerivedWindowAggregation {
     SequenceId sequence_id;
     Timestamp window_ms{};
     std::int32_t min_samples{1};
+    ConstraintAggregation aggregation{ConstraintAggregation::Average};
 };
 
-using DerivedFormula = std::variant<DerivedLinearCombination, DerivedExpression, MovingAverage>;
+using DerivedFormula = std::variant<DerivedLinearCombination, DerivedExpression, DerivedWindowAggregation>;
 
 struct RuntimeDerivedSeriesConfig {
     SequenceId derived_sequence_id;

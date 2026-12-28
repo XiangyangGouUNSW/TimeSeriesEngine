@@ -14,6 +14,7 @@
 #include "constraint_rule_helpers.hpp"
 #include "sfkg/timeseries/core/data_validation.hpp"
 #include "operation_helpers.hpp"
+#include "window_aggregation.hpp"
 
 namespace sfkg::timeseries::core {
 namespace {
@@ -272,11 +273,9 @@ bool evaluateRawAggregateRule(
         if (term.window_ms && end >= std::numeric_limits<Timestamp>::min() + term.window_ms) {
             start = std::max(start, end - term.window_ms);
         }
-        std::size_t count = 0;
-        long double sum = 0;
-        double minimum = std::numeric_limits<double>::infinity();
-        double maximum = -minimum;
-        ResolvedTermValue first, last;
+        internal::WindowStatistics stats;
+        stats.minimum = std::numeric_limits<double>::infinity();
+        stats.maximum = -stats.minimum;
         for (const auto& point : sequence->second) {
             if (point.time < start || point.time >= end) continue;
             double value;
@@ -284,34 +283,24 @@ bool evaluateRawAggregateRule(
                 *error = "window aggregate requires finite numeric samples";
                 return false;
             }
-            if (!count || point.time < first.sample_time) first = {point.time, value};
-            if (!count || point.time >= last.sample_time) last = {point.time, value};
-            ++count;
-            sum += value;
-            minimum = std::min(minimum, value);
-            maximum = std::max(maximum, value);
+            if (!stats.count || point.time < stats.first.time) stats.first = {point.time, value};
+            if (!stats.count || point.time >= stats.last.time) stats.last = {point.time, value};
+            ++stats.count;
+            stats.sum += value;
+            stats.minimum = std::min(stats.minimum, value);
+            stats.maximum = std::max(stats.maximum, value);
         }
-        if ((!count && term.aggregation != ConstraintAggregation::Count) ||
-            (term.aggregation == ConstraintAggregation::Rate && first.sample_time == last.sample_time)) {
+        const auto value = stats.aggregate(term.aggregation);
+        if (!value) {
+            if (term.aggregation == ConstraintAggregation::Sample && stats.count != 0) {
+                *error = "unexpected sample term";
+                return false;
+            }
             ++result->pending_count;
             return true;
         }
-        ResolvedTermValue resolved{end, 0};
-        switch (term.aggregation) {
-            case ConstraintAggregation::Count: resolved.value = static_cast<double>(count); break;
-            case ConstraintAggregation::Average: resolved.value = static_cast<double>(sum / count); break;
-            case ConstraintAggregation::Minimum: resolved.value = minimum; break;
-            case ConstraintAggregation::Maximum: resolved.value = maximum; break;
-            case ConstraintAggregation::Latest: resolved = last; break;
-            case ConstraintAggregation::Rate:
-                resolved.value = static_cast<double>(
-                    (static_cast<long double>(last.value) - first.value) * 1000 /
-                    (static_cast<long double>(last.sample_time) - first.sample_time));
-                break;
-            case ConstraintAggregation::Sample:
-                *error = "unexpected sample term";
-                return false;
-        }
+        const ResolvedTermValue resolved{
+            term.aggregation == ConstraintAggregation::Latest ? stats.last.time : end, *value};
         if (!std::isfinite(resolved.value)) {
             *error = "non-finite aggregate";
             return false;

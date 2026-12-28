@@ -363,6 +363,13 @@ message MovingAverageConfig {
   int32 min_samples = 3;
 }
 
+message WindowAggregationConfig {
+  string sequence_id = 1;
+  int64 window_ms = 2;
+  int32 min_samples = 3;
+  ConstraintAggregation aggregation = 4;
+}
+
 message DerivedSeriesConfig {
   string derived_sequence_id = 1;
   bool enabled = 2;
@@ -370,6 +377,7 @@ message DerivedSeriesConfig {
     LinearCombinationConfig linear_combination = 3;
     DerivedExpression expression = 4;
     MovingAverageConfig moving_average = 6;
+    WindowAggregationConfig window_aggregation = 7;
   }
   string project_id = 5;
 }

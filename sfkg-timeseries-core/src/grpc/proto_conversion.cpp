@@ -701,8 +701,19 @@ bool fromProto(
         }
         case pb::DerivedSeriesConfig::kMovingAverage: {
             const auto& average = source.moving_average();
-            target->formula = MovingAverage{average.sequence_id(), average.window_ms(),
+            target->formula = DerivedWindowAggregation{average.sequence_id(), average.window_ms(),
                                             average.min_samples() == 0 ? 1 : average.min_samples()};
+            return true;
+        }
+        case pb::DerivedSeriesConfig::kWindowAggregation: {
+            const auto& window = source.window_aggregation();
+            ConstraintAggregation aggregation;
+            if (!aggregationFromProto(window.aggregation(), &aggregation, error)) {
+                return false;
+            }
+            target->formula = DerivedWindowAggregation{
+                window.sequence_id(), window.window_ms(),
+                window.min_samples() == 0 ? 1 : window.min_samples(), aggregation};
             return true;
         }
         case pb::DerivedSeriesConfig::FORMULA_NOT_SET:

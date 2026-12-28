@@ -183,11 +183,11 @@ bool validateDerivedConfig(
         return validateDerivedExpression(*expression, instances, error);
     }
 
-    if (const auto* average = std::get_if<MovingAverage>(&item.formula)) {
-        const auto source = instances.find(average->sequence_id);
-        if (average->window_ms <= 0 || average->min_samples <= 0 ||
+    if (const auto* window = std::get_if<DerivedWindowAggregation>(&item.formula)) {
+        const auto source = instances.find(window->sequence_id);
+        if (!internal::isWindowAggregation(window->aggregation) || window->window_ms <= 0 || window->min_samples <= 0 ||
                 source == instances.end() || !continuousNumeric(source->second)) {
-            *error = "moving average requires a continuous numeric source, positive window and sample count";
+            *error = "window aggregation requires a supported function, continuous numeric source, positive window and sample count";
             return false;
         }
         return true;

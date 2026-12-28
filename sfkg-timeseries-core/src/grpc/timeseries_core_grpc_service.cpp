@@ -406,7 +406,7 @@ ConstraintCheckResult runContinuousConstraintCheck(
     const ConstraintCheckEngine& constraint_engine,
     const std::optional<ConstraintIncrementalRange>& incremental_range,
     const ConstraintSequenceCache& sequence_cache,
-    const std::unordered_set<SequenceId>& moving_average_ids) {
+    const std::unordered_set<SequenceId>& window_aggregation_ids) {
     ConstraintCheckResult result;
     result.project_id = project_id;
     result.satisfied = true;
@@ -522,10 +522,10 @@ ConstraintCheckResult runContinuousConstraintCheck(
                 incremental_range->end_time};
         }
         // Derived points use source timestamps. Keep exact observations so
-        // missing moving-average samples cannot be filled from another time.
+        // missing window aggregation samples cannot be filled from another time.
         const bool exact_samples = multi_sequence_rules.size() == 1 &&
             std::any_of(window_data.sequence_values.begin(), window_data.sequence_values.end(),
-                [&](const auto& entry) { return moving_average_ids.count(entry.first) != 0; });
+                [&](const auto& entry) { return window_aggregation_ids.count(entry.first) != 0; });
         if (exact_samples) {
             AlignedWindowData exact;
             exact.window_start_time = window_data.window_start_time;
@@ -930,12 +930,12 @@ IngestPipelineResult TimeseriesCoreGrpcService::processHotIngest(
     };
 
     std::unordered_set<SequenceId> enabled_derived_ids;
-    std::unordered_set<SequenceId> moving_average_ids;
+    std::unordered_set<SequenceId> window_aggregation_ids;
     for (const auto& derived : derived_configs) {
         if (derived.enabled) {
             enabled_derived_ids.insert(derived.derived_sequence_id);
-            if (std::holds_alternative<MovingAverage>(derived.formula)) {
-                moving_average_ids.insert(derived.derived_sequence_id);
+            if (std::holds_alternative<DerivedWindowAggregation>(derived.formula)) {
+                window_aggregation_ids.insert(derived.derived_sequence_id);
             }
         }
     }
@@ -1203,7 +1203,7 @@ IngestPipelineResult TimeseriesCoreGrpcService::processHotIngest(
     addIndividually(multi_sequence_rules);
     recordConstraintPrepare();
 
-    const auto run_group = [this, project_id, &mapped_sequence_cache, &moving_average_ids](
+    const auto run_group = [this, project_id, &mapped_sequence_cache, &window_aggregation_ids](
                                ConstraintGroupSpec group) {
         ConstraintGroupExecution execution;
         execution.rules = group.rules;
@@ -1240,7 +1240,7 @@ IngestPipelineResult TimeseriesCoreGrpcService::processHotIngest(
             alignment_service_,
             constraint_engine_,
             group.range,
-            mapped_sequence_cache, moving_average_ids);
+            mapped_sequence_cache, window_aggregation_ids);
         const auto check_finished = std::chrono::steady_clock::now();
         execution.check_ms = std::chrono::duration<double, std::milli>(
             check_finished - check_started).count();

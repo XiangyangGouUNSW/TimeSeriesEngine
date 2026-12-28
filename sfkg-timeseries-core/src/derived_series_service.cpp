@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <atomic>
 #include <cmath>
+#include <deque>
 #include <future>
 #include <limits>
 #include <string>
@@ -12,6 +13,7 @@
 #include <utility>
 
 #include "operation_helpers.hpp"
+#include "window_aggregation.hpp"
 
 namespace sfkg::timeseries::core {
 namespace {
@@ -200,8 +202,8 @@ std::vector<SequenceId> sourcesFor(
             &config.formula);
         expression != nullptr) {
         collectSources(*expression, &sequence_ids, &seen);
-    } else if (const auto* average = std::get_if<MovingAverage>(&config.formula)) {
-        sequence_ids.push_back(average->sequence_id);
+    } else if (const auto* window_formula = std::get_if<DerivedWindowAggregation>(&config.formula)) {
+        sequence_ids.push_back(window_formula->sequence_id);
     }
     return sequence_ids;
 }
@@ -475,7 +477,7 @@ OperationResult DerivedSeriesService::refreshInternal(
         }
         const auto source_range = incrementalRangeFor(update, source_ids);
         bool use_incremental = source_range.has_value() &&
-            !std::holds_alternative<MovingAverage>(config.formula);
+            !std::holds_alternative<DerivedWindowAggregation>(config.formula);
         for (const auto& source_id : source_ids) {
             const auto [source_it, inserted] = source_configs.emplace(
                 source_id, configs_.findInstance(project_id, source_id));
@@ -615,8 +617,8 @@ OperationResult DerivedSeriesService::refreshInternal(
         // sources. Discrete/nearest-value sources can change every later
         // derived timestamp, so they must use the full-window path.
         const auto item_range = incrementalRangeFor(update, source_ids);
-        const auto* average = std::get_if<MovingAverage>(&config.formula);
-        item.incremental = item_range.has_value() && average == nullptr;
+        const auto* window_formula = std::get_if<DerivedWindowAggregation>(&config.formula);
+        item.incremental = item_range.has_value() && window_formula == nullptr;
         if (item.incremental) {
             for (const auto& source_id : source_ids) {
                 const auto source_config = source_configs.find(source_id);
@@ -755,30 +757,66 @@ OperationResult DerivedSeriesService::refreshInternal(
         TimeseriesBatch derived;
         derived.points.reserve(timestamps.size());
         std::size_t expression_errors = 0;
-        std::size_t mean_start = 0;
-        std::size_t mean_end = 0;
-        long double sum = 0;
+        std::size_t window_start = 0;
+        std::size_t window_end = 0;
+        internal::WindowStatistics stats;
+        std::deque<std::size_t> extrema;
         for (const auto time : timestamps) {
             if (item.incremental &&
                 (time < patch_start || time > patch_end)) {
                 continue;
             }
-            if (average != nullptr) {
-                const auto source = values.find(average->sequence_id);
+            if (window_formula != nullptr) {
+                const auto source = values.find(window_formula->sequence_id);
                 if (source == values.end()) continue;
                 const auto& points = source->second.points;
-                while (mean_end < points.size() && points[mean_end].time < time) {
-                    sum += points[mean_end++].value;
+                const auto function = window_formula->aggregation;
+                while (window_end < points.size() && points[window_end].time < time) {
+                    const double value = points[window_end].value;
+                    if (function == ConstraintAggregation::Average) {
+                        stats.sum += value;
+                    }
+                    if (function == ConstraintAggregation::Minimum ||
+                        function == ConstraintAggregation::Maximum) {
+                        while (!extrema.empty()) {
+                            const double previous = points[extrema.back()].value;
+                            if (function == ConstraintAggregation::Minimum
+                                    ? previous < value : previous > value) {
+                                break;
+                            }
+                            extrema.pop_back();
+                        }
+                        extrema.push_back(window_end);
+                    }
+                    ++window_end;
                 }
-                const auto start = time < std::numeric_limits<Timestamp>::min() + average->window_ms
-                    ? std::numeric_limits<Timestamp>::min() : time - average->window_ms;
-                while (mean_start < mean_end && points[mean_start].time < start) {
-                    sum -= points[mean_start++].value;
+                const auto start = time < std::numeric_limits<Timestamp>::min() + window_formula->window_ms
+                    ? std::numeric_limits<Timestamp>::min() : time - window_formula->window_ms;
+                while (window_start < window_end && points[window_start].time < start) {
+                    if (function == ConstraintAggregation::Average) {
+                        stats.sum -= points[window_start].value;
+                    }
+                    ++window_start;
                 }
-                const auto count = mean_end - mean_start;
-                if (count >= static_cast<std::size_t>(average->min_samples)) {
-                    derived.points.push_back({time, config.derived_sequence_id,
-                        static_cast<double>(sum / count), project_id});
+                while (!extrema.empty() && extrema.front() < window_start) {
+                    extrema.pop_front();
+                }
+                stats.count = window_end - window_start;
+                if (stats.count < static_cast<std::size_t>(window_formula->min_samples)) continue;
+                const auto& first = points[window_start];
+                const auto& last = points[window_end - 1];
+                stats.first = {first.time, first.value};
+                stats.last = {last.time, last.value};
+                if (!extrema.empty()) {
+                    stats.minimum = stats.maximum = points[extrema.front()].value;
+                }
+                if (const auto value = stats.aggregate(function); value) {
+                    if (std::isfinite(*value)) {
+                        derived.points.push_back({time, config.derived_sequence_id, *value, project_id});
+                    } else {
+                        ++expression_errors;
+                        if (item.first_error.empty()) item.first_error = "non-finite window aggregate";
+                    }
                 }
                 continue;
             }

@@ -150,6 +150,34 @@ int main() {
                                       std::nullopt});
     assert(queried.data.sequence_values.empty());
 
+    // At t=20 the window [5, 20) includes late sample a(5)=20
+    // and a(10)=10, and excludes the current sample and a(0).
+    const std::pair<ConstraintAggregation, double> aggregates[] = {
+        {ConstraintAggregation::Average, 15},
+        {ConstraintAggregation::Maximum, 20},
+        {ConstraintAggregation::Minimum, 10},
+        {ConstraintAggregation::Count, 2},
+        {ConstraintAggregation::Latest, 10},
+        {ConstraintAggregation::Rate, -2000},
+    };
+    std::vector<RuntimeDerivedSeriesConfig> windows;
+    for (const auto& [function, expected] : aggregates) {
+        RuntimeDerivedSeriesConfig config;
+        config.derived_sequence_id = "window-" + std::to_string(windows.size());
+        config.enabled = true;
+        config.formula = DerivedWindowAggregation{"a", 15, 1, function};
+        windows.push_back(config);
+    }
+    assert(registry.upsertDerivedSeriesConfigs({windows}).code == OperationCode::Ok);
+    assert(derived.refresh().code == OperationCode::Ok);
+    for (std::size_t i = 0; i < windows.size(); ++i) {
+        const auto& id = windows[i].derived_sequence_id;
+        const auto data = window.queryWindowData({{id}, std::nullopt, std::nullopt}).data;
+        assert(valueAt(data, id, 20) == aggregates[i].second);
+        const auto& points = data.sequence_values.at(id);
+        assert(points.front().time == (aggregates[i].first == ConstraintAggregation::Rate ? 10 : 5));
+    }
+
     std::cout << "derived_series_service_test passed\n";
     return 0;
 }
