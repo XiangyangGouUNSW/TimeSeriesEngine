@@ -48,7 +48,10 @@ TRIGGER_TYPE_SCHEDULED`。规则增删改自动重置节奏；入队失败按 5 
    `FILTER(?v > 200)` 可直接求值（12-25 后新写入路径已修复）；
 5. **deviceVar 需显式声明**：自动提取依赖 `rdf:type`，当前图谱无此谓词，注册时
    必须提供 `deviceVar`（如 `press`）；
-6. 规则查询发给平台执行，**必须 SELECT 开头、不能用 PREFIX（写全 IRI）**，ASK 不被支持。
+6. 规则查询发给平台执行，**必须 SELECT 开头**，ASK 不被支持；
+7. **`gb:` 前缀简写已支持**（2026-12-28 新增）：`PREFIX gb: <http://gbuilder.org/knowledge/>`
+   可省略（模块默认映射），`gb:prop_温度` 在发送前自动展开为全 IRI
+   （平台执行接口暂不接受 PREFIX，由模块侧转换）；全 IRI 写法同样支持。
 
 ## 目录
 

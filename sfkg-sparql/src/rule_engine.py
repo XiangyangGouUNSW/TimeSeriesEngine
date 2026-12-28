@@ -50,6 +50,49 @@ def _bindings_clause(bindings):
     return "VALUES (" + " ".join(f"?{v.lstrip('?$')}" for v in bindings) + ") { " + " ".join(pairs) + " } "
 
 
+def expand_prefixes(sparql_text):
+    """把 PREFIX 简写展开为全 IRI（模块侧前缀转换）。
+
+    平台执行接口暂不接受 PREFIX 声明，这里在发送前展开：
+      - 解析 `PREFIX xx: <iri>` 声明并移除该行；
+      - 未声明前缀时 `gb:` 默认映射 `http://gbuilder.org/knowledge/`；
+      - 只展开双引号字符串字面量之外的 prefixed name（gb:prop_volt → 全 IRI）；
+      - 没有简写用法的查询原样返回（不改变语义）。
+    """
+    text = sparql_text.strip()
+    prefixes = {"gb": "http://gbuilder.org/knowledge/"}
+    changed = {"v": False}
+
+    def _strip_decl(match):
+        prefixes[match.group(1)] = match.group(2)
+        changed["v"] = True
+        return " "
+
+    def _expand(match):
+        base = prefixes.get(match.group(1))
+        if base is None:
+            return match.group(0)   # 未声明前缀，原样保留交给平台报错
+        changed["v"] = True
+        return "<" + base + match.group(2) + ">"
+
+    parts = _STRING_RE.split(text)
+    for i, part in enumerate(parts):
+        if part.startswith('"'):
+            continue                    # 字符串字面量不动
+        part = _PREFIX_DECL_RE.sub(_strip_decl, part)
+        parts[i] = _PREFIX_NAME_RE.sub(_expand, part)
+    if not changed["v"]:
+        return sparql_text.strip()      # 无简写用法：原样返回
+    return "".join(parts).strip()
+
+
+_PREFIX_DECL_RE = re.compile(
+    r"PREFIX\s+([A-Za-z][\w-]*):\s*<([^>]+)>", re.IGNORECASE)
+_PREFIX_NAME_RE = re.compile(
+    r"(?<![\w-])([A-Za-z][\w-]*):([^\s<>\"',;()\[\]{}]+)")
+_STRING_RE = re.compile(r'("(?:[^"\\]|\\.)*")')
+
+
 def build_bound_query(sparql_text, device_var, device_iri, bindings=None):
     """原 SPARQL + 注入限定（不改写原语句）。
 
@@ -58,7 +101,7 @@ def build_bound_query(sparql_text, device_var, device_iri, bindings=None):
       - VALUES ?var { <iri> }：标准 SPARQL 引擎下进一步收紧。
     两者语义一致（同一设备），任何引擎下都正确。
     """
-    query = sparql_text.strip()
+    query = expand_prefixes(sparql_text)
     clauses = ""
     if device_var and device_iri:
         var = device_var.lstrip("?$")

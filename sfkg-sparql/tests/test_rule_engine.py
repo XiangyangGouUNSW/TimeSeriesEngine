@@ -116,7 +116,9 @@ def test_values_injection():
     # 联调平台忽略 VALUES，需注入 FILTER 精确匹配（两重保险并存）
     assert "FILTER(?press = <http://x/press-04>)" in query
     assert "VALUES ?press { <http://x/press-04> }" in query
-    assert "?press a f:S" in query  # 原语句保持不变
+    # PREFIX 声明被模块侧展开为全 IRI（f: → NS）
+    assert "PREFIX" not in query
+    assert "?press a <" + NS + "StampingPress>" in query
 
 
 def test_bindings_clause():
@@ -200,3 +202,45 @@ def test_missing_binding_policy():
     rule["data_missing_policy"] = "INSUFFICIENT"
     check = engine.execute_check(rule, {"trigger": {"type": "ATTRIBUTE_UPDATE"}})
     assert check["status"] == "INSUFFICIENT"
+
+
+def test_expand_prefixes_declared_and_default():
+    from src.rule_engine import expand_prefixes
+    q = ('PREFIX gb: <http://gbuilder.org/knowledge/>\n'
+         'SELECT ?v WHERE { ?p gb:prop_volt ?v . FILTER(?v > 200) }')
+    out = expand_prefixes(q)
+    assert "PREFIX" not in out
+    assert "<http://gbuilder.org/knowledge/prop_volt>" in out
+    assert "gb:" not in out
+
+
+def test_expand_prefixes_custom_prefix_and_chinese_name():
+    from src.rule_engine import expand_prefixes
+    q = ('PREFIX ex: <https://example.org/pump#>\n'
+         'SELECT ?v WHERE { ?p ex:prop_温度 ?v . }')
+    out = expand_prefixes(q)
+    assert "PREFIX" not in out and "ex:" not in out
+    assert "<https://example.org/pump#prop_温度>" in out
+
+
+def test_expand_prefixes_default_gb_without_declaration():
+    from src.rule_engine import expand_prefixes
+    q = "SELECT ?v WHERE { ?p gb:prop_volt ?v . }"
+    out = expand_prefixes(q)
+    assert "<http://gbuilder.org/knowledge/prop_volt>" in out
+
+
+def test_expand_prefixes_leaves_strings_and_full_iri_untouched():
+    from src.rule_engine import expand_prefixes
+    q = ('SELECT ?p WHERE { ?p <http://gbuilder.org/knowledge/has_type> '
+         '"gb:prop_volt 是字符串" . }')
+    assert expand_prefixes(q) == q  # 无简写用法：原样返回
+
+
+def test_build_bound_query_expands_prefix_before_injection():
+    q = ('PREFIX gb: <http://gbuilder.org/knowledge/>\n'
+         'SELECT ?v WHERE { ?p gb:prop_volt ?v . }')
+    out = build_bound_query(q, "p", "http://gbuilder.org/entity/dev-1")
+    assert "PREFIX" not in out
+    assert "<http://gbuilder.org/knowledge/prop_volt>" in out
+    assert 'FILTER(?p = <http://gbuilder.org/entity/dev-1>)' in out
