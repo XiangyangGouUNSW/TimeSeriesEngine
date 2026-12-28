@@ -32,3 +32,9 @@ executor:
 
 storage:
   db_path: "data/sparql_rules.db"
+
+rest:
+  # 前端 REST 接口（JSON over HTTP），与 gRPC 并存；前端走 REST，写图谱侧/Agent 走 gRPC
+  enabled: true
+  host: "0.0.0.0"
+  port: 8091

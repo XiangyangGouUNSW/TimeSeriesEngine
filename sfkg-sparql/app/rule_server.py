@@ -7,6 +7,7 @@
 import argparse
 import logging
 import sys
+import threading
 from concurrent import futures
 from pathlib import Path
 
@@ -71,6 +72,22 @@ def main():
     servicer.start()
     server.start()
     logging.info("sfkg-sparql listening on %s", address)
+
+    rest_server = None
+    if config["rest"]["enabled"]:
+        import uvicorn
+
+        from src.rest_api import build_app
+        rest_config = uvicorn.Config(
+            build_app(servicer),
+            host=config["rest"]["host"],
+            port=int(config["rest"]["port"]),
+            log_level="warning", access_log=False)
+        rest_server = uvicorn.Server(rest_config)
+        threading.Thread(target=rest_server.run, daemon=True,
+                         name="sparql-rest").start()
+        logging.info("rest api listening on %s:%s",
+                     config["rest"]["host"], config["rest"]["port"])
     logging.info("platform: enabled=%s base_url=%s",
                  config["platform"]["enabled"], config["platform"]["base_url"])
     logging.info("watch sync: enabled=%s address=%s",
@@ -81,6 +98,8 @@ def main():
     except KeyboardInterrupt:
         logging.info("shutting down")
     finally:
+        if rest_server is not None:
+            rest_server.should_exit = True
         servicer.stop()
         syncer.stop()
         queue.stop()

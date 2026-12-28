@@ -23,6 +23,11 @@ _DEFAULTS = {
         "queue_capacity": 256,
         "action_max_attempts": 1,
     },
+    "rest": {
+        "enabled": True,
+        "host": "0.0.0.0",
+        "port": 8091,
+    },
     "storage": {"db_path": "data/sparql_rules.db"},
 }
 
