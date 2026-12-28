@@ -60,6 +60,7 @@ class CoreDataClient:
         target_sequence_id: str,
         independent_sequence_ids: list[str],
         project_id: str = "",
+        *, relation_ids: dict[str, str] | None = None,
     ) -> dict[str, float] | None:
         """相关性先验：因变量与每个自变量的相关系数 {independent_id: coef}。
 

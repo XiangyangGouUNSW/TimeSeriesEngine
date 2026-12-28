@@ -116,11 +116,25 @@ class AnomalyTargets(unittest.TestCase):
         task.semantic_context.confirmed_historical_event_ids.extend(["example", "second"])
         self.assertEqual(self.run_detection(task), [(360, ["b"])])
 
+    def test_correlation_scope_and_cache(self):
+        task = self.task(method="CAUSAL_PATTERN")
+        key = self.engine._anomaly_key(task, "CAUSAL_PATTERN", 1)
+        rel = task.semantic_context.relations.add(relation_id="r1", relation_type="CAUSE",
+                                                  source_sequence_id="a", target_sequence_id="b")
+        self.assertIsNone(self.engine._get_correlation_prior(task, "b", ["a"], ["a", "b"]))
+        self.core.get_correlation_vector.assert_not_called()
+        rel.relation_type = "correlation"
+        self.assertNotEqual(key, self.engine._anomaly_key(task, "CAUSAL_PATTERN", 1))
+        self.assertEqual(self.engine._get_correlation_prior(task, "b", ["a"], ["a", "b"]), {0: .9})
+
     def test_prior_only_on_uncached_causal_training(self):
         task = self.task(method="CAUSAL_PATTERN")
+        task.semantic_context.relations.add(relation_id="r1", relation_type="CORRELATION",
+                                            source_sequence_id="a", target_sequence_id="b")
         task.methods.append("DISCRETE_OUTLIER")
         self.run_detection(task)
-        self.core.get_correlation_vector.assert_called_once_with("b", ["a"], project_id="p")
+        self.core.get_correlation_vector.assert_called_once_with(
+            "b", ["a"], project_id="p", relation_ids={"a": "r1"})
         self.run_detection(task)
         self.assertEqual(self.core.get_correlation_vector.call_count, 1)
         self.engine.invalidate_task("p", "t")

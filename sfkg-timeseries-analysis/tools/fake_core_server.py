@@ -268,9 +268,11 @@ class FakeCoreService(pb_grpc.TimeseriesCoreServiceServicer):
     def computeBasicStatistics(self, request, context):
         """相关性向量：因变量(DEPENDENT) 与每个自变量(INDEPENDENT) 的 Pearson 相关。
 
-        用训练段（前 1000 点）算，避免被注入异常的实时段污染。
-        对应 C 端 computeBasicStatistics 的 correlation_vector（GCAD 相关性先验）。
+        与 Core 一致，只有 aligned_data 和关系 ID 同时存在才能计算相关性。
+        模拟服务用对齐配置的角色代替真实的关系注册表。
         """
+        if not request.HasField("aligned_data") or not request.relation_id:
+            return pb.ComputeStatisticsResponse(operation=self._ok())
         dependent_id = None
         independent_ids = []
         for sc in request.alignment_config.sequences:
@@ -284,15 +286,15 @@ class FakeCoreService(pb_grpc.TimeseriesCoreServiceServicer):
                     code=pb.OPERATION_CODE_INVALID_ARGUMENT,
                     message="computeBasicStatistics 缺少因变量(DEPENDENT)"),
             )
-        dep = np.asarray(self._columns[self._col(dependent_id)], dtype=float)
-        seg = min(len(dep), 1000)
+        rows = [{v.sequence_id: self._value_of(v.value) for v in sample.values}
+                for sample in request.aligned_data.samples]
         correlations = []
         for sid in independent_ids:
-            ind = np.asarray(self._columns[self._col(sid)], dtype=float)
-            if seg >= 2 and dep[:seg].std() > 0 and ind[:seg].std() > 0:
-                coef = float(np.corrcoef(dep[:seg], ind[:seg])[0, 1])
-            else:
-                coef = 0.0
+            pairs = [(r[dependent_id], r[sid]) for r in rows
+                     if r.get(dependent_id) is not None and r.get(sid) is not None]
+            if len(pairs) < 2 or not np.all(np.std(pairs, axis=0) > 0):
+                continue
+            coef = float(np.corrcoef(pairs, rowvar=False)[0, 1])
             correlations.append(pb.SequenceCorrelation(
                 independent_sequence_id=sid, coefficient=coef))
         cv = pb.CorrelationVector(

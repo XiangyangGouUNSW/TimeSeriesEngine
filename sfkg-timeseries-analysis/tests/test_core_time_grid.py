@@ -45,6 +45,35 @@ class CoreTimeGrid(unittest.TestCase):
         self.assertEqual(window.timestamps_ms, [])
         self.stub.alignWindowData.assert_not_called()
 
+    def test_correlation_uses_aligned_data_and_registered_relation_per_pair(self):
+        for sid in ("x", "y", "z"):
+            self.add_series(sid, 3, 0, 20)
+        aligned = pb.AlignedWindowData(window_start_time=0, window_end_time=21)
+        for t in (0, 10, 20):
+            sample = aligned.samples.add(time=t)
+            for sid in ("x", "y"):
+                sample.values.add(sequence_id=sid).value.double_value = t
+        self.stub.alignWindowData.side_effect = [
+            pb.AlignWindowDataResponse(operation=pb.OperationResult(code=pb.OPERATION_CODE_NOT_IMPLEMENTED)),
+            pb.AlignWindowDataResponse(aligned_data=aligned)]
+        response = pb.ComputeStatisticsResponse()
+        response.operation.code = pb.OPERATION_CODE_PARTIAL_SUCCESS
+        response.correlation_vector.dependent_sequence_id = "y"
+        response.correlation_vector.correlations.add(independent_sequence_id="x", coefficient=1.)
+        self.stub.computeBasicStatistics.return_value = response
+        self.assertEqual(self.core.get_correlation_vector(
+            "y", ["z", "x"], project_id="p", relation_ids={"x": "rx", "z": "rz"}), {"x": 1.})
+        requests = [call.args[0] for call in self.stub.alignWindowData.call_args_list]
+        self.assertEqual([list(r.relation_ids) for r in requests], [["rz"], ["rx"]])
+        self.assertEqual(requests[1].window_query, pb.QueryWindowDataRequest(
+            project_id="p", sequence_ids=["y", "x"]))
+        self.assertEqual(requests[1].config.bucket_interval, 10)
+        self.stub.computeBasicStatistics.assert_called_once()
+        stats = self.stub.computeBasicStatistics.call_args.args[0]
+        self.assertEqual((stats.project_id, stats.relation_id), ("p", "rx"))
+        self.assertEqual(stats.WhichOneof("source"), "aligned_data")
+        self.assertEqual(stats.aligned_data, aligned)
+
     def test_history_and_window_use_same_interval_and_preserve_observations(self):
         self.add_series("a", 7, 0, 30)
         self.add_series("b", 4, 0, 30)

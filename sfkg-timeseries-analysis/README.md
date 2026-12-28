@@ -72,7 +72,9 @@ PYTHONPATH="$PWD/src:$PWD/generated" python -m unittest discover -s tests -p 'te
 
 ## 预测与异常检测
 
-Analysis 通过 `queryHistoryOverview` 查询数据规模，按需通过 `queryHistoryData` 获取历史数据，通过 `alignWindowData` 获取对齐后的实时窗口。模型按任务所需的序列顺序和时间轴检查输入。异常检测可通过 `computeBasicStatistics` 获取相关性先验，预测可调用 `checkConstraints` 核查风险。
+Analysis 通过 `queryHistoryOverview` 查询数据规模，按需通过 `queryHistoryData` 获取历史数据，通过 `alignWindowData` 获取对齐后的实时窗口。模型按任务所需的序列顺序和时间轴检查输入。预测可调用 `checkConstraints` 核查风险。
+
+GCAD 训练时，Analysis 对每对测点使用 Service 下发的唯一 `CORRELATION` 关系 ID，先按关系对齐，再把 `aligned_data` 和同一 `relation_id` 交给 Core 的 `computeBasicStatistics`。Core 当前只支持固定滞后，同步采样可显式配置为 0。关系缺失、不唯一或无法对齐时，该测点不使用相关性先验，其他测点仍可参与计算。
 
 当实时窗口已有数据但长度不足时，预测或首次异常评分可向前补取缺少的历史上下文。补入的数据须与实时窗口的时间网格连续、列顺序一致且各列有效。补取历史仅用于建立模型输入，不回放早于实时窗口的异常。动态检测还会依据实时窗口能容纳的点数限制复查间隔。固定周期和滑动步长由任务指定，设置时需确保相邻两轮间的新增点不会超出实时窗口容量。
 
