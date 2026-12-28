@@ -45,6 +45,10 @@ class DerivedTemplateTests {
         assertEquals(List.of("p1", "p2"), averages.stream().map(a -> a.getSequenceId()).toList());
         assertEquals(300000L, averages.get(0).getWindowMs());
         assertEquals(1, averages.get(0).getMinSamples());
+        var bound = new HashSet<String>();
+        templates.forEachBinding((project,item) -> bound.add(item.getMovingAverage().getSequenceId()),
+                (project,id) -> fail("unexpected pending binding"));
+        assertEquals(Set.of("p1","p2"),bound);
     }
 
     @Test void rejectsInvalidWindowAndMultipleFormulas() throws Exception {

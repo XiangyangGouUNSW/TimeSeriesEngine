@@ -133,6 +133,10 @@ public class GraphApiClient {
                 "attributes", attributes, "note", "timeseries attribute update"));
     }
 
+    public void unlink(String graphId, String source, String target, String type) {
+        call("DELETE", graphId, "/relations", relation(source, target, type));
+    }
+
     public void link(String graphId, List<Map<String, Object>> relations) {
         for (int offset = 0; offset < relations.size(); offset += 100) {
             List<Map<String, Object>> batch = relations.subList(offset, Math.min(offset + 100, relations.size()));

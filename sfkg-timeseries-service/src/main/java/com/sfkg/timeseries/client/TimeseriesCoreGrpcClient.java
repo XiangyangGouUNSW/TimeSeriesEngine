@@ -771,8 +771,16 @@ public class TimeseriesCoreGrpcClient {
         reqBuilder.setProjectId(nullToEmpty(request.getProjectId()));
         // The detail RPC has scalar bounds. Resolve missing bounds using the optional overview filters.
         if (request.getStartTime() == null || request.getEndTime() == null) {
-            var overview = queryHistoryOverview(request);
-            if (!(overview.get("firstTime") instanceof Long first) || !(overview.get("lastTime") instanceof Long last)) {
+            // Resolve against the full series bounds. Core's filtered overview can
+            // report an internal error for a valid range with no matching rows.
+            var bounds = new HistoryDataQueryRequest();
+            bounds.setProjectId(request.getProjectId());
+            bounds.setSequenceId(request.getSequenceId());
+            bounds.setSequenceIds(request.getSequenceIds());
+            var overview = queryHistoryOverview(bounds);
+            if (!(overview.get("firstTime") instanceof Long first) || !(overview.get("lastTime") instanceof Long last)
+                    || (request.getStartTime() != null && reqBuilder.getStartTime() > last)
+                    || (request.getEndTime() != null && reqBuilder.getEndTime() <= first)) {
                 var empty = new HistoryDataVO();
                 empty.setProjectId(request.getProjectId());
                 empty.setPoints(List.of());

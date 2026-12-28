@@ -181,6 +181,16 @@ class DerivedTemplates {
         for (var item : items) catalog.storeBinding(project,item.getDerivedSequenceId(),null);
     }
 
+    void forEachBinding(java.util.function.BiConsumer<String, DerivedSeriesConfigItem> consumer, java.util.function.BiConsumer<String, String> pending) {
+        for (String project : catalog.templateProjects()) {
+            for (var row : catalog.rows(project, BINDING)) {
+                var item = formulaItem(row);
+                if (item.equals(applied.get(item.getDerivedSequenceId()))) consumer.accept(project, item);
+                else pending.accept(project, item.getDerivedSequenceId());
+            }
+        }
+    }
+
     private static DerivedSeriesConfigItem formulaItem(ObjectNode row) {
         return JSON.convertValue(row.get("item"),DerivedSeriesConfigItem.class);
     }
