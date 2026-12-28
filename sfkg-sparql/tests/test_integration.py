@@ -194,3 +194,73 @@ def _wait_for_check(stub, rule_id, status, timeout=10):
                 return check
         time.sleep(0.1)
     return None
+
+
+def test_scheduled_check(tmp_path):
+    """定时规则：无 device_var/触发属性，到期后全图枚举执行，记录 SCHEDULED 触发。"""
+    fake = ThreadingHTTPServer(("127.0.0.1", 0), fps.Handler)
+    threading.Thread(target=fake.serve_forever, daemon=True).start()
+    fake_base = f"http://127.0.0.1:{_free_port(fake)}"
+    seed_entity(fake_base, 120)
+
+    from app.rule_server import build_components
+    from src.config import load_config
+    config = load_config("config.yaml")
+    config["platform"]["base_url"] = fake_base + "/internal/v1"
+    config["platform"]["enabled"] = True
+    config["watch"]["enabled"] = False
+    config["storage"]["db_path"] = str(tmp_path / "sparql_sched.db")
+    store, queue, syncer, servicer = build_components(config)
+    queue.start()
+
+    try:
+        config_pb = pb.RuleConfig(
+            project_id="p_1001", graph_id=GRAPH_ID, ontology_version_id="ov_2001",
+            name="压机巡检", description="",
+            sparql_text=(
+                "SELECT ?press WHERE { ?press "
+                "<http://www.w3.org/1999/02/22-rdf-syntax-ns#type> "
+                "<http://gbuilder.org/ontology/ov_2001/StampingPress> . }"),
+            mode=pb.RULE_MODE_MONITOR, enabled=True,
+            schedule_interval_ms=60000)
+        reg = servicer.RegisterRule(pb.RegisterRuleRequest(config=config_pb), None)
+        assert reg.success, reg.message
+        rule_id = reg.rule_id
+
+        # 到期后由调度器提交（直接驱动 tick，避免依赖真实线程时序）
+        servicer._scheduler._tick()
+        deadline = time.time() + 10
+        check = None
+        while time.time() < deadline and check is None:
+            resp = servicer.QueryChecks(
+                pb.QueryChecksRequest(rule_id=rule_id, limit=5), None)
+            for item in resp.checks:
+                if item.status == pb.CHECK_STATUS_HIT:
+                    check = item
+                    break
+            time.sleep(0.1)
+        assert check is not None, "定时检查未在超时内完成"
+        assert check.trigger.type == pb.CheckTrigger.TRIGGER_TYPE_SCHEDULED
+        assert len(check.select_rows) == 1            # 全图枚举：1 台压机
+
+        # 未到下一次间隔，不再重复提交
+        servicer._scheduler._tick()
+        resp = servicer.QueryChecks(pb.QueryChecksRequest(rule_id=rule_id), None)
+        assert len(resp.checks) == 1
+
+        # 列表回显调度间隔
+        listing = servicer.ListRules(pb.ListRulesRequest(project_id="p_1001"), None)
+        assert listing.rules[0].schedule_interval_ms == 60000
+
+        # 定时规则允许缺省 device_var；非定时规则仍要求
+        bad = pb.RuleConfig(
+            project_id="p_1001", graph_id=GRAPH_ID, name="缺设备变量",
+            sparql_text="SELECT ?x WHERE { ?x ?p ?o . }",
+            mode=pb.RULE_MODE_MONITOR, enabled=True)
+        rejected = servicer.RegisterRule(pb.RegisterRuleRequest(config=bad), None)
+        assert not rejected.success and "device_var" in rejected.message
+    finally:
+        queue.stop()
+        syncer.stop()
+        store.close()
+        fake.shutdown()

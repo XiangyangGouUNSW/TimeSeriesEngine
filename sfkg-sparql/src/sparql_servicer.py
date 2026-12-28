@@ -9,6 +9,7 @@ import sparql_rule_pb2_grpc as pb_grpc
 from src import proto_convert as pc
 from src import sparql_extract
 from src.rule_store import new_check_id
+from src.scheduler import ScheduleRunner
 
 LOG = logging.getLogger("sparql.servicer")
 
@@ -24,6 +25,14 @@ class SparqlRuleServicer(pb_grpc.SparqlRuleServiceServicer):
         self._syncer = syncer
         self._throttle = {}          # (rule_id, device_iri) -> last_invoked_ms
         self._throttle_guard = threading.Lock()
+        self._scheduler = ScheduleRunner(store, self._submit_scheduled)
+
+    def start(self):
+        """启动后台定时调度线程（由入口在 queue.start() 后调用）。"""
+        self._scheduler.start()
+
+    def stop(self):
+        self._scheduler.stop()
 
     # ── 规则管理 ────────────────────────────────────────────
 
@@ -54,15 +63,18 @@ class SparqlRuleServicer(pb_grpc.SparqlRuleServiceServicer):
                     item.property_iri = iri
 
         if not rule["device_var"]:
-            response.success = False
-            response.message = ("device_var is required: "
-                                "could not infer device variable from query")
-            return response
+            # 定时规则不限定设备（全图枚举，如报工单校验/收件人匹配），允许缺省
+            if int(rule.get("schedule_interval_ms") or 0) <= 0:
+                response.success = False
+                response.message = ("device_var is required: "
+                                    "could not infer device variable from query")
+                return response
 
         rule_id = self._store.insert_rule(rule)
         rule["rule_id"] = rule_id
         self._index.add_rule(rule_id, rule["trigger_attributes"], rule["graph_id"])
         self._syncer.on_rule_added(rule_id, rule["trigger_attributes"], rule["graph_id"])
+        self._scheduler.on_rule_changed(rule_id)
 
         response.success = True
         response.rule_id = rule_id
@@ -82,7 +94,7 @@ class SparqlRuleServicer(pb_grpc.SparqlRuleServiceServicer):
             response.message = error
             return response
         rule = pc.rule_config_from_pb(request.config)
-        if not rule["device_var"]:
+        if not rule["device_var"] and int(rule.get("schedule_interval_ms") or 0) <= 0:
             response.success = False
             response.message = "device_var is required"
             return response
@@ -93,6 +105,7 @@ class SparqlRuleServicer(pb_grpc.SparqlRuleServiceServicer):
         self._syncer.on_rule_changed(
             request.rule_id, old["trigger_attributes"],
             rule["trigger_attributes"], rule["graph_id"], old_graph_id=old["graph_id"])
+        self._scheduler.on_rule_changed(request.rule_id)
         response.success = True
         return response
 
@@ -107,6 +120,7 @@ class SparqlRuleServicer(pb_grpc.SparqlRuleServiceServicer):
         self._index.remove_rule(request.rule_id)
         self._syncer.on_rule_removed(request.rule_id,
                                      old["trigger_attributes"], old["graph_id"])
+        self._scheduler.on_rule_changed(request.rule_id)
         response.success = True
         return response
 
@@ -129,6 +143,7 @@ class SparqlRuleServicer(pb_grpc.SparqlRuleServiceServicer):
             summary.mode = pc._MODE_MAP.get(rule["mode"], pb.RULE_MODE_BOTH)
             summary.enabled = rule["enabled"]
             summary.updated_at_ms = int(rule.get("updated_at_ms") or 0)
+            summary.schedule_interval_ms = int(rule.get("schedule_interval_ms") or 0)
         return response
 
     def GetRule(self, request, context):
@@ -205,6 +220,29 @@ class SparqlRuleServicer(pb_grpc.SparqlRuleServiceServicer):
         if accepted == 0:
             response.message = "matched rules throttled or queue full"
         return response
+
+    def _submit_scheduled(self, rule):
+        """定时到期：走与属性通知相同的入队流程（不限定设备，全图枚举）。
+
+        返回是否成功入队；失败（节流或队列满）由调度器稍后重试。
+        """
+        if not self._throttle_ok(rule, ""):
+            return False
+        check_id = new_check_id()
+        task = {
+            "rule": rule,
+            "context": {
+                "check_id": check_id,
+                "device_iri": "",
+                "device_name": "",
+                "trigger": {"type": "SCHEDULED", "note": "scheduled"},
+            },
+        }
+        if self._queue.submit(task):
+            LOG.info("scheduled check submitted: rule=%s interval_ms=%s",
+                     rule["rule_id"], rule.get("schedule_interval_ms"))
+            return True
+        return False
 
     def _throttle_ok(self, rule, device_iri):
         interval = int(rule.get("min_interval_ms") or 0)

@@ -48,6 +48,7 @@ class RuleStore:
                     data_missing_policy TEXT NOT NULL DEFAULT 'MISS',
                     min_interval_ms INTEGER NOT NULL DEFAULT 0,
                     enabled INTEGER NOT NULL DEFAULT 1,
+                    schedule_interval_ms INTEGER NOT NULL DEFAULT 0,
                     trigger_attributes_json TEXT NOT NULL DEFAULT '[]',
                     actions_json TEXT NOT NULL DEFAULT '[]',
                     created_at_ms INTEGER NOT NULL,
@@ -71,6 +72,13 @@ class RuleStore:
                     ON checks(rule_id, invoked_at_ms);
                 """
             )
+            # 老库迁移：补 schedule_interval_ms 列
+            columns = {row["name"] for row in self._conn.execute(
+                "PRAGMA table_info(rules)").fetchall()}
+            if "schedule_interval_ms" not in columns:
+                self._conn.execute(
+                    "ALTER TABLE rules ADD COLUMN "
+                    "schedule_interval_ms INTEGER NOT NULL DEFAULT 0")
             self._conn.commit()
 
     def close(self):
@@ -89,9 +97,10 @@ class RuleStore:
                    (rule_id, project_id, graph_id, ontology_version_id, name,
                     description, sparql_text, device_var, mode,
                     data_missing_policy, min_interval_ms, enabled,
+                    schedule_interval_ms,
                     trigger_attributes_json, actions_json,
                     created_at_ms, updated_at_ms)
-                   VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+                   VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
                 (
                     rule_id,
                     rule["project_id"],
@@ -105,6 +114,7 @@ class RuleStore:
                     rule.get("data_missing_policy", "MISS"),
                     int(rule.get("min_interval_ms") or 0),
                     1 if rule.get("enabled", True) else 0,
+                    int(rule.get("schedule_interval_ms") or 0),
                     json.dumps(rule.get("trigger_attributes") or [], ensure_ascii=False),
                     json.dumps(rule.get("actions") or [], ensure_ascii=False),
                     ts,
@@ -122,6 +132,7 @@ class RuleStore:
                      project_id=?, graph_id=?, ontology_version_id=?, name=?,
                      description=?, sparql_text=?, device_var=?, mode=?,
                      data_missing_policy=?, min_interval_ms=?, enabled=?,
+                     schedule_interval_ms=?,
                      trigger_attributes_json=?, actions_json=?, updated_at_ms=?
                    WHERE rule_id=?""",
                 (
@@ -136,6 +147,7 @@ class RuleStore:
                     rule.get("data_missing_policy", "MISS"),
                     int(rule.get("min_interval_ms") or 0),
                     1 if rule.get("enabled", True) else 0,
+                    int(rule.get("schedule_interval_ms") or 0),
                     json.dumps(rule.get("trigger_attributes") or [], ensure_ascii=False),
                     json.dumps(rule.get("actions") or [], ensure_ascii=False),
                     ts,
@@ -197,6 +209,7 @@ class RuleStore:
             "data_missing_policy": row["data_missing_policy"],
             "min_interval_ms": row["min_interval_ms"],
             "enabled": bool(row["enabled"]),
+            "schedule_interval_ms": row["schedule_interval_ms"],
             "trigger_attributes": json.loads(row["trigger_attributes_json"]),
             "actions": json.loads(row["actions_json"]),
             "created_at_ms": row["created_at_ms"],

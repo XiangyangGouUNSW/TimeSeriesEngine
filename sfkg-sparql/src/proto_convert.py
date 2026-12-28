@@ -26,6 +26,7 @@ _TRIGGER_MAP = {
     "MANUAL": pb.CheckTrigger.TRIGGER_TYPE_MANUAL,
     "ATTRIBUTE_UPDATE": pb.CheckTrigger.TRIGGER_TYPE_ATTRIBUTE_UPDATE,
     "CONSTRAINT_TRANSITION": pb.CheckTrigger.TRIGGER_TYPE_CONSTRAINT_TRANSITION,
+    "SCHEDULED": pb.CheckTrigger.TRIGGER_TYPE_SCHEDULED,
 }
 _TRIGGER_REV = {v: k for k, v in _TRIGGER_MAP.items()}
 
@@ -67,6 +68,7 @@ def rule_config_from_pb(config: pb.RuleConfig):
         "data_missing_policy": _POLICY_REV.get(config.data_missing_policy, "MISS"),
         "min_interval_ms": config.min_interval_ms,
         "enabled": config.enabled,
+        "schedule_interval_ms": config.schedule_interval_ms,
     }
 
 
@@ -83,6 +85,7 @@ def rule_config_to_pb(rule: dict, target: pb.RuleConfig):
         rule.get("data_missing_policy", "MISS"), pb.DATA_MISSING_POLICY_MISS)
     target.min_interval_ms = int(rule.get("min_interval_ms") or 0)
     target.enabled = bool(rule.get("enabled", True))
+    target.schedule_interval_ms = int(rule.get("schedule_interval_ms") or 0)
     del target.trigger_attributes[:]
     for attr in rule.get("trigger_attributes") or []:
         item = target.trigger_attributes.add()

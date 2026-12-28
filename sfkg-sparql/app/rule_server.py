@@ -68,6 +68,7 @@ def main():
 
     queue.start()
     syncer.start()
+    servicer.start()
     server.start()
     logging.info("sfkg-sparql listening on %s", address)
     logging.info("platform: enabled=%s base_url=%s",
@@ -80,6 +81,7 @@ def main():
     except KeyboardInterrupt:
         logging.info("shutting down")
     finally:
+        servicer.stop()
         syncer.stop()
         queue.stop()
         server.stop(grace=5)

@@ -16,11 +16,22 @@ SPARQL 规则的**第一入口**：平台前端不接受 SPARQL 输入，规则�
 ```
 注册：SPARQL 原文 + 设备变量 + 触发属性 + 动作绑定 → 建属性反向索引（IRI+本地名双键）
 触发：写图谱侧写完属性 → NotifyAttributeUpdated（订阅式：写图谱侧只通知被监督属性）
+定时：规则配置 scheduleIntervalMs > 0（MONITOR/BOTH 模式）→ 按间隔自动执行全图检查
 检查：原 SPARQL + VALUES ?<deviceVar> { <entityIri> } → 平台 queries/execute 直接执行
 判定：ASK true / SELECT ≥1 行 = HIT；零行 = MISS；缺失按策略 = INSUFFICIENT；执行失败 = FAILED
 动作：HIT 时按 paramBindings 填空（动作body字段 ← SELECT变量）→ 发 webhook → 回执
 记录：CheckRecord + ActionReceipt 落 SQLite，QueryChecks/GetCheck 查询
 ```
+
+**定时触发**（新增）：`RuleConfig.scheduleIntervalMs` 为毫秒间隔，0=不定时。
+仅 `MONITOR`/`BOTH` 模式且 `enabled` 的规则参与；到期后不限定设备、按 SPARQL
+原文全图枚举执行（与手动调用同路径），检查记录 `trigger.type =
+TRIGGER_TYPE_SCHEDULED`。规则增删改自动重置节奏；入队失败按 5 秒退避重试。
+典型用途：每日业务一致性校验（如报工单数量核对）、定时收件人匹配等。
+
+算术 FILTER 已验证（2026-12-28 实测充电桩图谱）：加减乘除
+（`FILTER(?v + 5 > 200)`、`FILTER(?a - ?b >= ?c)` 等）及 SELECT 投影算术
+（`SELECT (?v + 10 AS ?x)`）平台端均正常求值。
 
 ## 规则 SPARQL 写法约定（2026-12-26 联调定稿）
 

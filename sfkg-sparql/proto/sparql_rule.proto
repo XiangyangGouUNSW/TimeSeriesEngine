@@ -101,6 +101,8 @@ message RuleConfig {
   DataMissingPolicy data_missing_policy = 11;
   int64 min_interval_ms = 12;       // 监控防抖：同规则同设备最小执行间隔，0=不节流
   bool enabled = 13;
+  int64 schedule_interval_ms = 14;  // 定时执行间隔（毫秒），0=不定时；
+                                    // MONITOR/BOTH 模式规则按此间隔自动执行全图检查
 }
 
 message RegisterRuleRequest {
@@ -154,6 +156,7 @@ message RuleSummary {
   RuleMode mode = 8;
   bool enabled = 9;
   int64 updated_at_ms = 10;
+  int64 schedule_interval_ms = 11;  // 定时执行间隔（毫秒），0=不定时
 }
 
 message GetRuleRequest {
@@ -221,6 +224,7 @@ message CheckTrigger {
     TRIGGER_TYPE_ATTRIBUTE_UPDATE = 2;
     // 未来：C 端约束跳变 → 强制刷新 → 调 InvokeRule
     TRIGGER_TYPE_CONSTRAINT_TRANSITION = 3;
+    TRIGGER_TYPE_SCHEDULED = 4;      // 规则内置定时调度（schedule_interval_ms）
   }
   Type type = 1;
   AttributeUpdateEvent attribute_event = 2;   // type=ATTRIBUTE_UPDATE 时
