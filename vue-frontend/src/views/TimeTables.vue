@@ -4,6 +4,7 @@ import { Plus, Pencil, Trash2, RefreshCw, ChevronRight, ChevronDown } from '@luc
 import { authStore } from '../stores/auth'
 import { useAccess, keyPath } from '../composables/access'
 import TableEditor from '../components/TableEditor.vue'
+import TableTemplates from '../components/TableTemplates.vue'
 import AccessPanel from '../components/AccessPanel.vue'
 import DeviceDetail from '../components/DeviceDetail.vue'
 import { toastError } from '../composables/toast'
@@ -11,7 +12,7 @@ import { toastError } from '../composables/toast'
 const tables = ref([]), tasks = ref([]), categories = ref([])
 const keyword = ref(''), onlyTables = ref(false), onlyDevices = ref(false)
 const expanded = ref(new Set())
-const editor = ref(null), device = ref(null), detail = ref(null)
+const editor = ref(null), device = ref(null), detail = ref(null), templateTable = ref(null)
 const { reload, loading, error, request, save, run } = useAccess(async get => {
   const [tree, list, cats] = await Promise.all([get('table-tree'),get('kafka/tasks'),get('semantic/categories/query','post',{})])
   tables.value = tree.data
@@ -92,6 +93,7 @@ function show(id) {
           <td>{{ t.ontologyObjectId || '未关联' }}</td>
           <td><div class="tools">
             <button @click="editDevice(t)"><Plus />子表</button>
+            <button @click="templateTable=t">模板配置</button>
             <button title="编辑超级表" @click="editor=t"><Pencil /></button>
             <button title="删除超级表" class="danger" @click="remove(t)"><Trash2 /></button>
           </div></td>
@@ -110,6 +112,8 @@ function show(id) {
         </template>
       </tbody>
     </table></div>
+    <TableTemplates v-if="templateTable" :key="templateTable.id" :table="templateTable"
+      :can-manage-tasks="authStore.hasPermission('TASK_INFO')" @close="templateTable=null" />
     <TableEditor v-if="editor" :table="editor" :categories="categories" @close="editor=null" @save="saveTable" />
     <AccessPanel v-if="device" :title="(device.id?'编辑':'新增')+'子表 · '+device.t.name" @close="device=null">
       <form @submit.prevent="saveDevice">

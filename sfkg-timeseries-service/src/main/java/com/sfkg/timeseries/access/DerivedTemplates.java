@@ -37,7 +37,7 @@ class DerivedTemplates {
         synchronized (catalog) {
             var old = id==null ? null : get(project,id);
             var allowed = Set.of("productKey","key","name","unit","propertyIri","description","kind",
-                    "seriesKind","dataType","status","linearCombination");
+                    "seriesKind","dataType","status","linearCombination","movingAverage");
             body.fieldNames().forEachRemaining(k -> require(allowed.contains(k),"不支持的字段：" + k));
             String product = field(body,"productKey"), key = field(body,"key");
             require(key.matches("[A-Za-z_][A-Za-z0-9_]{0,127}"),"派生属性键格式错误");
@@ -119,7 +119,7 @@ class DerivedTemplates {
                 for (var d : devices) {
                     String id = "derived_tpl_"+stableId(project,tid,d.id());
                     var prior = bindings.get(id);
-                    boolean ready = !delete && d.points().keySet().containsAll(formula.coefficients().keySet());
+                    boolean ready = !delete && d.points().keySet().containsAll(formula.sourceKeys());
                     var item = ready ? formula.item(id,d.points()) : null;
                     var child = instances.addObject().put("deviceInstanceId",d.id()).put("deviceKey",d.key());
                     if (ready || prior!=null) child.put("derivedSequenceId",id);
