@@ -103,6 +103,10 @@ message RuleConfig {
   bool enabled = 13;
   int64 schedule_interval_ms = 14;  // 定时执行间隔（毫秒），0=不定时；
                                     // MONITOR/BOTH 模式规则按此间隔自动执行全图检查
+  repeated string trigger_entities = 15;   // 关注的实体类型（has_type 值），
+                                           // KG 实体变更通知按此匹配规则
+  repeated string trigger_relations = 16;  // 关注的关系谓词完整 IRI，
+                                           // KG 关系变更通知按此匹配规则
 }
 
 message RegisterRuleRequest {
@@ -225,6 +229,8 @@ message CheckTrigger {
     // 未来：C 端约束跳变 → 强制刷新 → 调 InvokeRule
     TRIGGER_TYPE_CONSTRAINT_TRANSITION = 3;
     TRIGGER_TYPE_SCHEDULED = 4;      // 规则内置定时调度（schedule_interval_ms）
+    TRIGGER_TYPE_ENTITY_UPDATE = 5;  // KG 实体变更通知触发
+    TRIGGER_TYPE_RELATION_UPDATE = 6; // KG 关系变更通知触发
   }
   Type type = 1;
   AttributeUpdateEvent attribute_event = 2;   // type=ATTRIBUTE_UPDATE 时

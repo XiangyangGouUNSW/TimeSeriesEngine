@@ -26,7 +26,9 @@ _STATUSES = {"HIT": pb.CHECK_STATUS_HIT,
 _STATUS_NAMES = {v: k for k, v in _STATUSES.items()}
 _TRIGGER_NAMES = {pb.CheckTrigger.TRIGGER_TYPE_MANUAL: "MANUAL",
                   pb.CheckTrigger.TRIGGER_TYPE_ATTRIBUTE_UPDATE: "ATTRIBUTE_UPDATE",
-                  pb.CheckTrigger.TRIGGER_TYPE_SCHEDULED: "SCHEDULED"}
+                  pb.CheckTrigger.TRIGGER_TYPE_SCHEDULED: "SCHEDULED",
+                  pb.CheckTrigger.TRIGGER_TYPE_ENTITY_UPDATE: "ENTITY_UPDATE",
+                  pb.CheckTrigger.TRIGGER_TYPE_RELATION_UPDATE: "RELATION_UPDATE"}
 _SOURCES = {"TIMESERIES_SYNC": pb.ATTRIBUTE_UPDATE_SOURCE_TIMESERIES_SYNC,
             "MANUAL_EDIT": pb.ATTRIBUTE_UPDATE_SOURCE_MANUAL_EDIT}
 
@@ -74,6 +76,10 @@ def _rule_config_from_dict(cfg: dict) -> pb.RuleConfig:
     out.min_interval_ms = int(cfg.get("minIntervalMs") or 0)
     out.enabled = bool(cfg.get("enabled", True))
     out.schedule_interval_ms = int(cfg.get("scheduleIntervalMs") or 0)
+    for entity_type in cfg.get("triggerEntities") or []:
+        out.trigger_entities.append(str(entity_type))
+    for relation_iri in cfg.get("triggerRelations") or []:
+        out.trigger_relations.append(str(relation_iri))
     return out
 
 
@@ -97,6 +103,8 @@ def _rule_config_to_dict(cfg: pb.RuleConfig) -> dict:
         "minIntervalMs": cfg.min_interval_ms,
         "enabled": cfg.enabled,
         "scheduleIntervalMs": cfg.schedule_interval_ms,
+        "triggerEntities": list(cfg.trigger_entities),
+        "triggerRelations": list(cfg.trigger_relations),
     }
 
 
@@ -277,5 +285,52 @@ def build_app(servicer) -> FastAPI:
             pb.GetWatchedAttributesRequest(project_id=project_id), None)
         return ok([{"graphId": a.graph_id, "propertyIri": a.property_iri}
                    for a in resp.attributes])
+
+    # ── KG 变更通知（单边推送入口）──────────────────────────
+
+    def _required(payload, field):
+        value = payload.get(field)
+        if value is None or str(value).strip() == "":
+            return None
+        return value
+
+    @app.post("/kg/entities/updated")
+    def kg_entity_updated(payload: dict):
+        graph_id = _required(payload, "graphId")
+        entity_iri = _required(payload, "entityIri")
+        entity_type = _required(payload, "entityType")
+        operation = _required(payload, "operation")
+        if not (graph_id and entity_iri and entity_type and operation):
+            return fail("graphId/entityIri/entityType/operation 均为必填",
+                        code=CODE_INVALID_PARAM)
+        if operation not in ("UPSERT", "DELETE"):
+            return fail("operation 必须为 UPSERT 或 DELETE",
+                        code=CODE_INVALID_PARAM)
+        result = servicer.on_entity_updated(
+            graph_id, entity_iri, payload.get("entityName") or "",
+            entity_type, operation)
+        return ok({"accepted": result["accepted"],
+                   "queuedCheckCount": result["queued_check_count"],
+                   "queuedCheckIds": result["queued_check_ids"]})
+
+    @app.post("/kg/relations/updated")
+    def kg_relation_updated(payload: dict):
+        graph_id = _required(payload, "graphId")
+        relation_iri = _required(payload, "relationIri")
+        subject_iri = _required(payload, "subjectIri")
+        object_iri = _required(payload, "objectIri")
+        operation = _required(payload, "operation")
+        if not (graph_id and relation_iri and subject_iri
+                and object_iri and operation):
+            return fail("graphId/relationIri/subjectIri/objectIri/operation 均为必填",
+                        code=CODE_INVALID_PARAM)
+        if operation not in ("ADD", "DELETE"):
+            return fail("operation 必须为 ADD 或 DELETE",
+                        code=CODE_INVALID_PARAM)
+        result = servicer.on_relation_updated(
+            graph_id, relation_iri, subject_iri, object_iri, operation)
+        return ok({"accepted": result["accepted"],
+                   "queuedCheckCount": result["queued_check_count"],
+                   "queuedCheckIds": result["queued_check_ids"]})
 
     return app

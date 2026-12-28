@@ -27,6 +27,8 @@ _TRIGGER_MAP = {
     "ATTRIBUTE_UPDATE": pb.CheckTrigger.TRIGGER_TYPE_ATTRIBUTE_UPDATE,
     "CONSTRAINT_TRANSITION": pb.CheckTrigger.TRIGGER_TYPE_CONSTRAINT_TRANSITION,
     "SCHEDULED": pb.CheckTrigger.TRIGGER_TYPE_SCHEDULED,
+    "ENTITY_UPDATE": pb.CheckTrigger.TRIGGER_TYPE_ENTITY_UPDATE,
+    "RELATION_UPDATE": pb.CheckTrigger.TRIGGER_TYPE_RELATION_UPDATE,
 }
 _TRIGGER_REV = {v: k for k, v in _TRIGGER_MAP.items()}
 
@@ -69,6 +71,8 @@ def rule_config_from_pb(config: pb.RuleConfig):
         "min_interval_ms": config.min_interval_ms,
         "enabled": config.enabled,
         "schedule_interval_ms": config.schedule_interval_ms,
+        "trigger_entities": list(config.trigger_entities),
+        "trigger_relations": list(config.trigger_relations),
     }
 
 
@@ -86,6 +90,10 @@ def rule_config_to_pb(rule: dict, target: pb.RuleConfig):
     target.min_interval_ms = int(rule.get("min_interval_ms") or 0)
     target.enabled = bool(rule.get("enabled", True))
     target.schedule_interval_ms = int(rule.get("schedule_interval_ms") or 0)
+    del target.trigger_entities[:]
+    target.trigger_entities.extend(rule.get("trigger_entities") or [])
+    del target.trigger_relations[:]
+    target.trigger_relations.extend(rule.get("trigger_relations") or [])
     del target.trigger_attributes[:]
     for attr in rule.get("trigger_attributes") or []:
         item = target.trigger_attributes.add()

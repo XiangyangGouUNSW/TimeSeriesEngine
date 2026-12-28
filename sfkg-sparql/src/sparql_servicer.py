@@ -72,7 +72,8 @@ class SparqlRuleServicer(pb_grpc.SparqlRuleServiceServicer):
 
         rule_id = self._store.insert_rule(rule)
         rule["rule_id"] = rule_id
-        self._index.add_rule(rule_id, rule["trigger_attributes"], rule["graph_id"])
+        self._index.add_rule(rule_id, rule["trigger_attributes"], rule["graph_id"],
+                             rule.get("trigger_entities"), rule.get("trigger_relations"))
         self._syncer.on_rule_added(rule_id, rule["trigger_attributes"], rule["graph_id"])
         self._scheduler.on_rule_changed(rule_id)
 
@@ -101,7 +102,9 @@ class SparqlRuleServicer(pb_grpc.SparqlRuleServiceServicer):
 
         self._store.update_rule(request.rule_id, rule)
         rule["rule_id"] = request.rule_id
-        self._index.update_rule(request.rule_id, rule["trigger_attributes"], rule["graph_id"])
+        self._index.update_rule(request.rule_id, rule["trigger_attributes"],
+                                rule["graph_id"], rule.get("trigger_entities"),
+                                rule.get("trigger_relations"))
         self._syncer.on_rule_changed(
             request.rule_id, old["trigger_attributes"],
             rule["trigger_attributes"], rule["graph_id"], old_graph_id=old["graph_id"])
@@ -243,6 +246,61 @@ class SparqlRuleServicer(pb_grpc.SparqlRuleServiceServicer):
                      rule["rule_id"], rule.get("schedule_interval_ms"))
             return True
         return False
+
+    # ── KG 变更通知（实体 / 关系，与属性通知同一套分发逻辑）──
+
+    def _notify_kg(self, trigger_type, key_value, device_iri,
+                   device_name, note, lookup):
+        """通用分发：lookup(graph_id, key) → 规则 → 过滤 → 节流 → 入队。
+
+        返回 {accepted, queued_check_count, queued_check_ids}。
+        """
+        result = {"accepted": True, "queued_check_count": 0,
+                  "queued_check_ids": []}
+        graph_id = key_value.get("graph_id", "")
+        rule_ids = lookup(graph_id, key_value["key"])
+        LOG.info("kg %s received: graph=%s key=%s matched_rules=%s",
+                 trigger_type, graph_id, key_value["key"], sorted(rule_ids))
+        for rule_id in rule_ids:
+            rule = self._store.get_rule(rule_id)
+            if rule is None or not rule["enabled"] or rule["mode"] not in _MONITOR_MODES:
+                continue
+            if not self._throttle_ok(rule, device_iri or ""):
+                continue
+            check_id = new_check_id()
+            task = {
+                "rule": rule,
+                "context": {
+                    "check_id": check_id,
+                    "device_iri": device_iri or "",
+                    "device_name": device_name or "",
+                    "trigger": {"type": trigger_type, "note": note},
+                },
+            }
+            if self._queue.submit(task):
+                result["queued_check_ids"].append(check_id)
+                result["queued_check_count"] += 1
+        return result
+
+    def on_entity_updated(self, graph_id, entity_iri, entity_name,
+                          entity_type, operation="UPSERT"):
+        """KG 实体变更通知：按实体类型找规则，注入设备限定执行。"""
+        return self._notify_kg(
+            "ENTITY_UPDATE",
+            {"graph_id": graph_id, "key": entity_type},
+            entity_iri, entity_name,
+            f"entity {operation.lower()}: {entity_type}",
+            self._index.lookup_entity)
+
+    def on_relation_updated(self, graph_id, relation_iri, subject_iri,
+                            object_iri, operation="ADD"):
+        """KG 关系变更通知：按关系谓词找规则，全图执行（不限定设备）。"""
+        return self._notify_kg(
+            "RELATION_UPDATE",
+            {"graph_id": graph_id, "key": relation_iri},
+            "", "",
+            f"relation {operation.lower()}: {relation_iri}",
+            self._index.lookup_relation)
 
     def _throttle_ok(self, rule, device_iri):
         interval = int(rule.get("min_interval_ms") or 0)

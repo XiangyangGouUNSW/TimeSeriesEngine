@@ -49,6 +49,8 @@ class RuleStore:
                     min_interval_ms INTEGER NOT NULL DEFAULT 0,
                     enabled INTEGER NOT NULL DEFAULT 1,
                     schedule_interval_ms INTEGER NOT NULL DEFAULT 0,
+                    trigger_entities_json TEXT NOT NULL DEFAULT '[]',
+                    trigger_relations_json TEXT NOT NULL DEFAULT '[]',
                     trigger_attributes_json TEXT NOT NULL DEFAULT '[]',
                     actions_json TEXT NOT NULL DEFAULT '[]',
                     created_at_ms INTEGER NOT NULL,
@@ -79,6 +81,14 @@ class RuleStore:
                 self._conn.execute(
                     "ALTER TABLE rules ADD COLUMN "
                     "schedule_interval_ms INTEGER NOT NULL DEFAULT 0")
+            if "trigger_entities_json" not in columns:
+                self._conn.execute(
+                    "ALTER TABLE rules ADD COLUMN "
+                    "trigger_entities_json TEXT NOT NULL DEFAULT '[]'")
+            if "trigger_relations_json" not in columns:
+                self._conn.execute(
+                    "ALTER TABLE rules ADD COLUMN "
+                    "trigger_relations_json TEXT NOT NULL DEFAULT '[]'")
             self._conn.commit()
 
     def close(self):
@@ -98,9 +108,10 @@ class RuleStore:
                     description, sparql_text, device_var, mode,
                     data_missing_policy, min_interval_ms, enabled,
                     schedule_interval_ms,
+                    trigger_entities_json, trigger_relations_json,
                     trigger_attributes_json, actions_json,
                     created_at_ms, updated_at_ms)
-                   VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+                   VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
                 (
                     rule_id,
                     rule["project_id"],
@@ -115,6 +126,8 @@ class RuleStore:
                     int(rule.get("min_interval_ms") or 0),
                     1 if rule.get("enabled", True) else 0,
                     int(rule.get("schedule_interval_ms") or 0),
+                    json.dumps(rule.get("trigger_entities") or [], ensure_ascii=False),
+                    json.dumps(rule.get("trigger_relations") or [], ensure_ascii=False),
                     json.dumps(rule.get("trigger_attributes") or [], ensure_ascii=False),
                     json.dumps(rule.get("actions") or [], ensure_ascii=False),
                     ts,
@@ -133,6 +146,7 @@ class RuleStore:
                      description=?, sparql_text=?, device_var=?, mode=?,
                      data_missing_policy=?, min_interval_ms=?, enabled=?,
                      schedule_interval_ms=?,
+                     trigger_entities_json=?, trigger_relations_json=?,
                      trigger_attributes_json=?, actions_json=?, updated_at_ms=?
                    WHERE rule_id=?""",
                 (
@@ -148,6 +162,8 @@ class RuleStore:
                     int(rule.get("min_interval_ms") or 0),
                     1 if rule.get("enabled", True) else 0,
                     int(rule.get("schedule_interval_ms") or 0),
+                    json.dumps(rule.get("trigger_entities") or [], ensure_ascii=False),
+                    json.dumps(rule.get("trigger_relations") or [], ensure_ascii=False),
                     json.dumps(rule.get("trigger_attributes") or [], ensure_ascii=False),
                     json.dumps(rule.get("actions") or [], ensure_ascii=False),
                     ts,
@@ -210,6 +226,8 @@ class RuleStore:
             "min_interval_ms": row["min_interval_ms"],
             "enabled": bool(row["enabled"]),
             "schedule_interval_ms": row["schedule_interval_ms"],
+            "trigger_entities": json.loads(row["trigger_entities_json"]),
+            "trigger_relations": json.loads(row["trigger_relations_json"]),
             "trigger_attributes": json.loads(row["trigger_attributes_json"]),
             "actions": json.loads(row["actions_json"]),
             "created_at_ms": row["created_at_ms"],

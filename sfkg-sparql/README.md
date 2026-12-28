@@ -29,6 +29,14 @@ SPARQL 规则的**第一入口**：平台前端不接受 SPARQL 输入，规则�
 TRIGGER_TYPE_SCHEDULED`。规则增删改自动重置节奏；入队失败按 5 秒退避重试。
 典型用途：每日业务一致性校验（如报工单数量核对）、定时收件人匹配等。
 
+**KG 变更触发**（新增）：规则可声明 `triggerEntities`（关注的实体类型，has_type 值）
+和 `triggerRelations`（关注的关系谓词完整 IRI）。KG 端（本体平台）在实体/关系变更后
+单边推通知到 REST 端点 `POST /kg/entities/updated`、`POST /kg/relations/updated`
+（属性手动编辑走已有 `POST /attributes/updated`，source=MANUAL_EDIT），模块按
+「实体类型/关系谓词 → 规则」索引找规则执行，检查记录
+`trigger.type = TRIGGER_TYPE_ENTITY_UPDATE / TRIGGER_TYPE_RELATION_UPDATE`。
+通知格式见 sparql 目录《KG单向通知接口约定》。
+
 算术 FILTER 已验证（2026-12-28 实测充电桩图谱）：加减乘除
 （`FILTER(?v + 5 > 200)`、`FILTER(?a - ?b >= ?c)` 等）及 SELECT 投影算术
 （`SELECT (?v + 10 AS ?x)`）平台端均正常求值。
