@@ -52,7 +52,7 @@ def test_rest_end_to_end(tmp_path):
     try:
         # ── 业务拒绝：空配置 ──
         r = requests.post(f"{base}/rules", json={"config": {}}, timeout=5)
-        assert r.status_code == 200 and r.json()["code"] == 1
+        assert r.status_code == 200 and r.json()["code"] == 3005002
         assert r.json()["msg"]  # 校验拒绝必须带原因说明
 
         # ── 注册 ──
@@ -135,7 +135,7 @@ def test_rest_end_to_end(tmp_path):
         r = requests.delete(f"{base}/rules/{rule_id}", timeout=5)
         assert r.json()["code"] == 0
         r = requests.get(f"{base}/rules/{rule_id}", timeout=5)
-        assert r.status_code == 404 and r.json()["code"] == 1
+        assert r.status_code == 404 and r.json()["code"] == 3005003
         r = requests.get(f"{base}/checks/chk_missing", timeout=5)
         assert r.status_code == 404
     finally:

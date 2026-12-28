@@ -35,9 +35,16 @@ def ok(data):
     return {"code": 0, "msg": "", "data": data}
 
 
-def fail(message, http_status=200):
+# 业务错误码（3 开头六位段，按《时序系统接口规范》登记：3005xxx 为 SPARQL 规则模块）
+CODE_GENERAL = 3005001
+CODE_INVALID_PARAM = 3005002
+CODE_RULE_NOT_FOUND = 3005003
+CODE_CHECK_NOT_FOUND = 3005004
+
+
+def fail(message, http_status=200, code=CODE_GENERAL):
     return JSONResponse(status_code=http_status,
-                        content={"code": 1, "msg": message, "data": None})
+                        content={"code": code, "msg": message, "data": None})
 
 
 # ── dict ↔ proto 转换 ────────────────────────────────────────
@@ -154,7 +161,7 @@ def build_app(servicer) -> FastAPI:
             extract_from_query=bool(payload.get("extractFromQuery")))
         resp = servicer.RegisterRule(req, None)
         if not resp.success:
-            return fail(resp.message)
+            return fail(resp.message, code=CODE_INVALID_PARAM)
         return ok({"ruleId": resp.rule_id,
                    "extractedDeviceVar": list(resp.extracted_device_var),
                    "extractedAttributes": [
@@ -168,14 +175,17 @@ def build_app(servicer) -> FastAPI:
             config=_rule_config_from_dict(payload.get("config") or {}))
         resp = servicer.UpdateRule(req, None)
         if not resp.success:
-            return fail(resp.message)
+            code = (CODE_RULE_NOT_FOUND
+                    if resp.message.startswith("rule not found")
+                    else CODE_INVALID_PARAM)
+            return fail(resp.message, code=code)
         return ok(None)
 
     @app.delete("/rules/{rule_id}")
     def delete(rule_id: str):
         resp = servicer.DeleteRule(pb.DeleteRuleRequest(rule_id=rule_id), None)
         if not resp.success:
-            return fail(resp.message)
+            return fail(resp.message, code=CODE_RULE_NOT_FOUND)
         return ok(None)
 
     @app.get("/rules")
@@ -202,7 +212,8 @@ def build_app(servicer) -> FastAPI:
     def get_rule(rule_id: str):
         resp = servicer.GetRule(pb.GetRuleRequest(rule_id=rule_id), None)
         if not resp.rule_id:
-            return fail(f"rule not found: {rule_id}", http_status=404)
+            return fail(f"rule not found: {rule_id}",
+                        http_status=404, code=CODE_RULE_NOT_FOUND)
         return ok({"ruleId": resp.rule_id,
                    "createdAtMs": resp.created_at_ms,
                    "updatedAtMs": resp.updated_at_ms,
@@ -256,7 +267,8 @@ def build_app(servicer) -> FastAPI:
     def get_check(check_id: str):
         resp = servicer.GetCheck(pb.GetCheckRequest(check_id=check_id), None)
         if not resp.check.check_id:
-            return fail(f"check not found: {check_id}", http_status=404)
+            return fail(f"check not found: {check_id}",
+                        http_status=404, code=CODE_CHECK_NOT_FOUND)
         return ok(_check_to_dict(resp.check))
 
     @app.get("/watched-attributes")
