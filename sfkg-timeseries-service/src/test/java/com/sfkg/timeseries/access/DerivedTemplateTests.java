@@ -46,7 +46,7 @@ class DerivedTemplateTests {
         assertEquals(300000L, averages.get(0).getWindowMs());
         assertEquals(1, averages.get(0).getMinSamples());
         var bound = new HashSet<String>();
-        templates.forEachBinding((project,item) -> bound.add(item.getMovingAverage().getSequenceId()),
+        templates.forEachBinding((project,item) -> bound.add(item.item().getMovingAverage().getSequenceId()),
                 (project,id) -> fail("unexpected pending binding"));
         assertEquals(Set.of("p1","p2"),bound);
     }

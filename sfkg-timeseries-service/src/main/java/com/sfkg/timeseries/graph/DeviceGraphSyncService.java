@@ -163,8 +163,8 @@ public class DeviceGraphSyncService {
         }
     }
 
-    @Scheduled(fixedDelayString = "${timeseries.graph-api.binding-flush-millis:2000}",
-            initialDelayString = "${timeseries.graph-api.binding-flush-millis:2000}")
+    @Scheduled(fixedDelayString = "${timeseries.graph-api.binding-flush-millis:1000}",
+            initialDelayString = "${timeseries.graph-api.binding-flush-millis:1000}")
     public void flushBindings() {
         if (bindingOutbox == null || !properties.isEnabled()
                 || !cache.isLoaded(CachedTable.INSTANCE_CONFIG)) {
@@ -211,6 +211,23 @@ public class DeviceGraphSyncService {
         }
     }
 
+    public record DerivedAttribute(String name, String propertyIri, double value, long time) {}
+
+    public void writeDerived(String graph, String deviceId, String name, List<DerivedAttribute> attributes) {
+        GraphApiClient.Entity device;
+        synchronized (lock(graph, name)) {
+            device = requireDevice(graph, name);
+            if (!deviceId.equals(device.id())) throw new IllegalStateException("Graph device binding changed");
+            Map<String, Object> patch = new LinkedHashMap<>();
+            for (var attr : attributes) patch.put(attr.name(), attr.value());
+            client.updateAttributes(graph, device, patch);
+        }
+        if (watches != null) {
+            for (var attr : attributes)
+                watches.notifyWritten(graph, device, attr.name(), attr.propertyIri(), attr.value(), attr.time());
+        }
+    }
+
     public void recordPoint(IngestPointDTO point) {
         if (!properties.isEnabled()) return;
         TimeseriesInstanceConfig instance = cache.getInstanceBySequenceId(point.getProjectId(), point.getSequenceId());
@@ -229,8 +246,8 @@ public class DeviceGraphSyncService {
                 .accept(sample);
     }
 
-    @Scheduled(fixedDelayString = "${timeseries.graph-api.update-interval-millis:10000}",
-            initialDelayString = "${timeseries.graph-api.update-interval-millis:10000}")
+    @Scheduled(fixedDelayString = "${timeseries.graph-api.update-interval-millis:1000}",
+            initialDelayString = "${timeseries.graph-api.update-interval-millis:1000}")
     public synchronized void flushSamples() {
         if (!properties.isEnabled()) return;
         Map<DeviceKey, List<Sample>> groups = new LinkedHashMap<>();

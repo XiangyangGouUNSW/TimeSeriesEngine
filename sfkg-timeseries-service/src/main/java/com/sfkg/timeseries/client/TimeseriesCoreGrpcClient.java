@@ -921,6 +921,31 @@ public class TimeseriesCoreGrpcClient {
 
     // ── window data ──────────────────────────────────────────────────
 
+    public record DerivedPoint(long time, double value) {}
+
+    public Map<String, DerivedPoint> latestDerivedPoints(String project, List<String> ids, Long since) {
+        String address = grpcClientProperties.getCoreAddress();
+        if (ids.isEmpty() || !grpcClientProperties.isCoreEnabled() || isBlank(address)) return Map.of();
+        var query = QueryWindowDataRequest.newBuilder().setProjectId(project).addAllSequenceIds(ids);
+        if (since != null) query.setStartTime(since);
+        var response = TimeseriesCoreServiceGrpc.newBlockingStub(channelRegistry.getChannel(address))
+                .withDeadlineAfter(retryPolicyProperties.getResponseTimeoutMillis(), TimeUnit.MILLISECONDS)
+                .queryWindowData(query.build());
+        requireReadable(response.getOperation());
+        Map<String, DerivedPoint> latest = new java.util.HashMap<>();
+        for (var series : response.getData().getSequencesList()) {
+            DerivedPoint last = null;
+            for (var point : series.getPointsList()) {
+                if (!point.getValue().hasDoubleValue()) continue;
+                double value = point.getValue().getDoubleValue();
+                if (Double.isFinite(value) && (last == null || point.getTime() >= last.time()))
+                    last = new DerivedPoint(point.getTime(), value);
+            }
+            if (last != null) latest.put(series.getSequenceId(), last);
+        }
+        return latest;
+    }
+
     public Map<String, Object> queryWindowData(HistoryDataQueryRequest request) {
         if (!grpcClientProperties.isCoreEnabled()) {
             logCommunicationDisabled("queryWindowData");

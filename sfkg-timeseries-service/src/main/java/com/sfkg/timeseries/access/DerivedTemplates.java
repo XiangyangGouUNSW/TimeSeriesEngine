@@ -181,11 +181,18 @@ class DerivedTemplates {
         for (var item : items) catalog.storeBinding(project,item.getDerivedSequenceId(),null);
     }
 
-    void forEachBinding(java.util.function.BiConsumer<String, DerivedSeriesConfigItem> consumer, java.util.function.BiConsumer<String, String> pending) {
+    record GraphFormula(DerivedSeriesConfigItem item, String key, String iri) {}
+
+    void forEachBinding(java.util.function.BiConsumer<String, GraphFormula> consumer, java.util.function.BiConsumer<String, String> pending) {
         for (String project : catalog.templateProjects()) {
+            Map<String,ObjectNode> definitions = new HashMap<>();
+            for (var t : catalog.rows(project,TEMPLATE))
+                if (derived(t)) definitions.put(field(t,"templateId"),t);
             for (var row : catalog.rows(project, BINDING)) {
                 var item = formulaItem(row);
-                if (item.equals(applied.get(item.getDerivedSequenceId()))) consumer.accept(project, item);
+                var template = definitions.get(field(row,"templateId"));
+                if (template != null && item.equals(applied.get(item.getDerivedSequenceId())))
+                    consumer.accept(project, new GraphFormula(item,field(template,"key"),template.path("propertyIri").asText(null)));
                 else pending.accept(project, item.getDerivedSequenceId());
             }
         }

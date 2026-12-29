@@ -55,10 +55,10 @@ timeseries:
     bearer-token: ${TIMESERIES_GRAPH_API_TOKEN:}
     scene-ids: ${TIMESERIES_GRAPH_API_SCENE_IDS:}
     timeout-millis: ${TIMESERIES_GRAPH_API_TIMEOUT_MILLIS:5000}
-    update-interval-millis: ${TIMESERIES_GRAPH_UPDATE_INTERVAL_MILLIS:10000}
+    update-interval-millis: ${TIMESERIES_GRAPH_UPDATE_INTERVAL_MILLIS:1000}
     event-flush-millis: ${TIMESERIES_GRAPH_EVENT_FLUSH_MILLIS:1000}
     event-batch-size: ${TIMESERIES_GRAPH_EVENT_BATCH_SIZE:100}
-    binding-flush-millis: ${TIMESERIES_GRAPH_API_BINDING_FLUSH_MILLIS:2000}
+    binding-flush-millis: ${TIMESERIES_GRAPH_API_BINDING_FLUSH_MILLIS:1000}
     binding-batch-size: ${TIMESERIES_GRAPH_API_BINDING_BATCH_SIZE:20}
     timeseries-type: timeseries
     event-type: event

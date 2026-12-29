@@ -4,6 +4,8 @@ import static org.mockito.Mockito.*;
 import static org.junit.jupiter.api.Assertions.*;
 
 import com.sfkg.timeseries.cache.*;
+import com.sfkg.timeseries.client.TimeseriesCoreGrpcClient;
+import com.sfkg.timeseries.graph.DeviceGraphSyncService;
 import com.sfkg.timeseries.config.GraphApiProperties;
 import com.sfkg.timeseries.dto.DerivedSeriesConfigSaveRequest;
 import com.sfkg.timeseries.entity.TimeseriesInstanceConfig;
@@ -18,6 +20,8 @@ class DerivedGraphSyncTests {
     @TempDir Path dir;
     final GraphApiClient client = mock(GraphApiClient.class);
     final TimeseriesMemoryCache cache = mock(TimeseriesMemoryCache.class);
+    final TimeseriesCoreGrpcClient core = mock(TimeseriesCoreGrpcClient.class);
+    final DeviceGraphSyncService graphSync = mock(DeviceGraphSyncService.class);
     DerivedGraphSync sync;
     DerivedSequenceCatalog catalog;
 
@@ -26,7 +30,7 @@ class DerivedGraphSyncTests {
         props.setEnabled(true);
         when(cache.isLoaded(CachedTable.INSTANCE_CONFIG)).thenReturn(true);
         catalog = new DerivedSequenceCatalog(dir.toString());
-        sync = new DerivedGraphSync(props,client,cache,catalog,mock(DerivedTemplates.class));
+        sync = new DerivedGraphSync(props,client,cache,catalog,mock(DerivedTemplates.class),core,graphSync);
         when(client.createEntity(anyString(),anyString(),anyString(),anyMap())).thenAnswer(i ->
                 new GraphApiClient.Entity("node",i.getArgument(1),"timeseries","",i.getArgument(3)));
         source("a","g","pump");
@@ -34,6 +38,7 @@ class DerivedGraphSyncTests {
 
     void source(String id,String graph,String device) {
         var point = new TimeseriesInstanceConfig();
+        point.setGraphDeviceName(device);
         point.setGraphId(graph);
         point.setGraphDeviceId(device);
         point.setTimeseriesNodeId("node-"+id);
@@ -60,6 +65,20 @@ class DerivedGraphSyncTests {
         sync.sync();
         verify(client).unlink("g","pump","node","has_timeseries");
         assertTrue(catalog.bindings().isEmpty());
+    }
+
+    @Test void writesLatestOnceAndRetriesFailedDeviceWrite() throws Exception {
+        var point = new TimeseriesCoreGrpcClient.DerivedPoint(100L,34.2);
+        when(core.latestDerivedPoints(eq("p"),eq(List.of("d")),any())).thenReturn(Map.of("d",point));
+        doThrow(new IllegalStateException("offline")).doNothing().when(graphSync)
+                .writeDerived(anyString(),anyString(),anyString(),anyList());
+        save("""
+            "movingAverage":{"sequenceId":"a","windowMs":60000}
+            """);
+        sync.sync();
+        sync.sync();
+        verify(graphSync,times(2)).writeDerived("g","pump","pump",List.of(
+                new DeviceGraphSyncService.DerivedAttribute("derived_d",null,34.2,100L)));
     }
 
     @Test void skipsCrossDeviceAndCrossGraphExpression() throws Exception {

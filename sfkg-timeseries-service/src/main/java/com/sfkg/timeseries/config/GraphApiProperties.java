@@ -15,7 +15,7 @@ public class GraphApiProperties {
     private String bearerToken;
     private String sceneIds;
     private long timeoutMillis = 5000;
-    private long updateIntervalMillis = 10000;
+    private long updateIntervalMillis = 1000;
     private int eventBatchSize = 100;
     private int bindingBatchSize = 20;
     private String timeseriesType = "timeseries";
