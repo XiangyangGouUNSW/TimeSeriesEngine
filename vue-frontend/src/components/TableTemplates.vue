@@ -1,6 +1,7 @@
 <script setup>
 import { computed, ref } from 'vue'
 import AccessPanel from './AccessPanel.vue'
+import DerivedExprInput from './DerivedExprInput.vue'
 import { keyPath, useAccess } from '../composables/access'
 
 const props = defineProps({ table: { type: Object, required: true }, canManageTasks: Boolean })
@@ -10,7 +11,7 @@ const paths = {
   anomaly: 'anomaly-task-templates',
   forecast: 'forecast-task-templates',
 }
-const kinds = { derived: '窗口聚合', anomaly: '异常检测', forecast: '时序预测' }
+const kinds = { derived: '派生序列', anomaly: '异常检测', forecast: '时序预测' }
 const kind = ref('derived')
 const rows = ref([])
 const form = ref(null)
@@ -41,6 +42,9 @@ function edit(row) {
     name: row?.templateName ?? row?.name ?? '',
     status: row?.status ?? 'ENABLED',
     key: row?.key ?? '',
+    formula: row?.expression ? 'expression' : 'window',
+    expression: row?.expression ? JSON.parse(JSON.stringify(row.expression)) :
+      { binary: { operator: 'MULTIPLY', left: { key: '' }, right: { key: '' } } },
     source: window?.key ?? '',
     windowMs: window?.windowMs ?? 300000,
     minSamples: window?.minSamples ?? 1,
@@ -63,7 +67,8 @@ function submit() {
     }
     const window = { key: f.source, windowMs: f.windowMs, minSamples: f.minSamples }
     Object.assign(body, { key: f.key, name: f.name })
-    if (row?.movingAverage && f.aggregation === 'AVERAGE') body.movingAverage = window
+    if (f.formula === 'expression') body.expression = f.expression
+    else if (row?.movingAverage && f.aggregation === 'AVERAGE') body.movingAverage = window
     else body.windowAggregation = { ...window, aggregation: f.aggregation }
   } else {
     for (const key of ['runIntervalSeconds', 'minimumPoints', 'warningRule',
@@ -96,7 +101,7 @@ function submit() {
       <tbody><tr v-for="row in rows" :key="row.templateId">
         <td>{{ row.templateName || row.name || row.key }}</td><td>{{ row.status }}</td>
         <td>{{ row.createdCount }} / {{ row.deviceCount }}</td>
-        <td><button v-if="row.status !== 'DELETING' && (kind !== 'derived' || row.movingAverage || row.windowAggregation)"
+        <td><button v-if="row.status !== 'DELETING' && (kind !== 'derived' || row.expression || row.movingAverage || row.windowAggregation)"
           :disabled="loading" @click="edit(row)">编辑</button></td>
       </tr></tbody>
     </table>
@@ -106,6 +111,14 @@ function submit() {
       <label>状态 <select v-model="form.status"><option>ENABLED</option><option>DISABLED</option></select></label>
       <template v-if="kind === 'derived'">
         <label>派生属性键 <input v-model.trim="form.key" required :disabled="!!form.templateId" /></label>
+        <label>公式类型
+          <select v-model="form.formula">
+            <option value="window">窗口聚合</option>
+            <option value="expression">四则运算</option>
+          </select>
+        </label>
+        <DerivedExprInput v-if="form.formula === 'expression'" v-model="form.expression" by-key :options="numeric" />
+        <template v-else>
         <label>源测点
           <select v-model="form.source" required><option value="">请选择</option>
             <option v-for="[key, attr] in numeric" :key="key" :value="key">{{ attr.name || key }}</option>
@@ -118,6 +131,7 @@ function submit() {
         </label>
         <label>窗口（毫秒） <input v-model.number="form.windowMs" type="number" min="1" required /></label>
         <label>最少样本数 <input v-model.number="form.minSamples" type="number" min="1" required /></label>
+        </template>
       </template>
       <template v-else>
         <label>{{ kind === 'forecast' ? '预测目标测点' : '检测测点' }}

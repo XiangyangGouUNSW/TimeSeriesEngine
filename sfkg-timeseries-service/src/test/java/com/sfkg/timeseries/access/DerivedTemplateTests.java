@@ -51,6 +51,40 @@ class DerivedTemplateTests {
         assertEquals(Set.of("p1","p2"),bound);
     }
 
+    @Test void bindsExpressionPerDeviceAndRejectsMalformedTrees() throws Exception {
+        var catalog = new AccessCatalog(dir.resolve("test.db").toString(), "", "demo", "localhost:9092");
+        catalog.saveTable("demo","pump",new HashMap<>(Map.of("attributes", Map.of(
+                "p", Map.of("dataType","DOUBLE","seriesKind","CONTINUOUS")))),true,false);
+        var core = mock(TimeseriesCoreGrpcClient.class);
+        when(core.syncDerivedSeriesConfigs(any())).thenReturn(SyncResult.success());
+        var templates = new DerivedTemplates(catalog,core);
+        var body = (ObjectNode) JSON.readTree("""
+            {"productKey":"pump","key":"power","expression":{"binary":{"operator":"DIVIDE",
+             "left":{"binary":{"operator":"MULTIPLY","left":{"key":"p"},"right":{"key":"p"}}},
+             "right":{"constant":2}}}}
+            """);
+        var invalid = body.deepCopy();
+        ((ObjectNode) invalid.at("/expression/binary/right")).put("constant",0);
+        assertThrows(BusinessException.class, () -> templates.save("demo",null,invalid));
+        assertThrows(BusinessException.class, () -> templates.save("demo",null,body.deepCopy().put("movingAverage",1)));
+        templates.save("demo",null,body);
+        reconcile(templates,List.of(new TemplateReconciler.Device(device(catalog,"one"),"one",Map.of("p","a")),
+                new TemplateReconciler.Device(device(catalog,"two"),"two",Map.of("p","b"))));
+        var request = ArgumentCaptor.forClass(DerivedSeriesConfigSaveRequest.class);
+        verify(core, times(2)).syncDerivedSeriesConfigs(request.capture());
+        var ids = new HashSet<String>();
+        for (var call : request.getAllValues()) {
+            var item = call.getItems().get(0);
+            var root = item.getExpression().getBinary();
+            assertEquals("DIVIDE",root.getOperator());
+            assertEquals(2.0,root.getRight().getConstant());
+            var product = root.getLeft().getBinary();
+            assertEquals(product.getLeft().getSequenceId(),product.getRight().getSequenceId());
+            ids.add(product.getLeft().getSequenceId());
+        }
+        assertEquals(Set.of("a","b"),ids);
+    }
+
     @Test void rejectsInvalidWindowAndMultipleFormulas() throws Exception {
         var raw = JSON.readTree("{\"p\":{\"dataType\":\"DOUBLE\",\"seriesKind\":\"CONTINUOUS\"}}");
         var config = template();

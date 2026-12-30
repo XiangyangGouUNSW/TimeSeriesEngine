@@ -7,6 +7,7 @@ import RefInput from './RefInput.vue'
 const props = defineProps({
   modelValue: { type: Object, default: () => ({ sequenceId: '' }) },
   options: { type: Array, default: () => [] },
+  byKey: Boolean,
   depth: { type: Number, default: 0 }, // 限制嵌套深度
 })
 const emit = defineEmits(['update:modelValue'])
@@ -18,26 +19,27 @@ const OPERATORS = [
   { value: 'DIVIDE', label: '除 ÷' },
 ]
 
+const sourceField = computed(() => props.byKey ? 'key' : 'sequenceId')
 const kind = computed(() => {
   const v = props.modelValue || {}
   if (v.binary) return 'binary'
   if (v.sequenceId !== undefined && v.sequenceId !== null) return 'sequence'
-  if (v.constant !== undefined && v.constant !== null) return 'constant'
+  if ('constant' in v) return 'constant'
   return 'sequence'
 })
 
 function setKind(k) {
-  if (k === 'sequence') emit('update:modelValue', { sequenceId: '' })
+  if (k === 'sequence') emit('update:modelValue', { [sourceField.value]: '' })
   else if (k === 'constant') emit('update:modelValue', { constant: 1.0 })
   else {
     emit('update:modelValue', {
-      binary: { operator: 'ADD', left: { sequenceId: '' }, right: { constant: 1.0 } },
+      binary: { operator: 'ADD', left: { [sourceField.value]: '' }, right: { constant: 1.0 } },
     })
   }
 }
 
 function setSequence(v) {
-  emit('update:modelValue', { sequenceId: v })
+  emit('update:modelValue', { [sourceField.value]: v })
 }
 
 function setConstant(v) {
@@ -60,12 +62,16 @@ function setChild(side, child) {
     <select :value="kind" @change="setKind($event.target.value)">
       <option value="sequence">序列</option>
       <option value="constant">常数</option>
-      <option value="binary" :disabled="depth >= 3">二元运算</option>
+      <option value="binary" :disabled="depth >= (byKey ? 8 : 3)">二元运算</option>
     </select>
 
     <template v-if="kind === 'sequence'">
       <div class="expr-seq">
-        <RefInput
+        <select v-if="byKey" required :value="modelValue.key || ''" @change="setSequence($event.target.value)">
+          <option value="">选择原始测点</option>
+          <option v-for="[key, attr] in options" :key="key" :value="key">{{ attr.name || key }} ({{ key }})</option>
+        </select>
+        <RefInput v-else
           :field="{ name: 'seq', placeholder: '按子串匹配选择实例' }"
           :options="options"
           :model-value="(modelValue || {}).sequenceId || ''"
@@ -79,6 +85,7 @@ function setChild(side, child) {
         class="expr-const"
         type="number"
         step="any"
+        required
         :value="(modelValue || {}).constant"
         placeholder="常数"
         @input="setConstant($event.target.value)"
@@ -97,12 +104,14 @@ function setChild(side, child) {
         <DerivedExprInput
           :model-value="(modelValue || {}).binary?.left || {}"
           :options="options"
+          :by-key="byKey"
           :depth="depth + 1"
           @update:model-value="(v) => setChild('left', v)"
         />
         <DerivedExprInput
           :model-value="(modelValue || {}).binary?.right || {}"
           :options="options"
+          :by-key="byKey"
           :depth="depth + 1"
           @update:model-value="(v) => setChild('right', v)"
         />
