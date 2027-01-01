@@ -3,7 +3,7 @@
 本目录是时序数据核心服务，负责运行时配置接收、数据接入与冷热双写、内存窗口、约束检查、历史数据查询，以及通过 Protobuf/gRPC 向统一服务提供接口。
 
 跨模块接口以 [proto/timeseries_core.proto](proto/timeseries_core.proto) 为准。
-调用方简明说明见 [docs/external_grpc_api_overview.md](docs/external_grpc_api_overview.md)。
+HTTP 调用见[时序系统对外接口文档](../时序系统对外接口文档.md)，前端联调见[第 20～42 项问题回复](../时序系统联调问题回复_第20至42项_前端版.md)。
 
 ## 当前实现范围
 
